@@ -14,7 +14,7 @@ test('admin authorization, release states, import, and restart persistence', asy
   const dir = await mkdtemp(join(tmpdir(), 'seoul-signal-test-'));
   const mock = join(dir, 'apple-mock.mjs');
   // Mock only Apple, outside application code. No production bypass is introduced.
-  await writeFile(mock, `const real=globalThis.fetch; globalThis.fetch=async (url,options)=>String(url).startsWith('https://itunes.apple.com/')?new Response(JSON.stringify({results:[{kind:'song',trackId:999999,trackName:'Import test',artistName:'Test artist',collectionName:'Test album',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/album/test/999999',artworkUrl100:'',releaseDate:'2026-01-01'},{kind:'song',trackId:999998,trackName:'Solo test',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999998'},{kind:'song',trackId:999997,trackName:'Duet test',artistName:'ROSÉ & Bruno Mars',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999997'},{kind:'song',trackId:999996,trackName:'Song (Live)',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999996'},{kind:'song',trackId:999995,trackName:'Song (feat. Guest)',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999995'}]}),{headers:{'Content-Type':'application/json'}}):real(url,options);`);
+  await writeFile(mock, `const real=globalThis.fetch; const hana=(trackName,artistName)=>({kind:'song',trackId:888801,trackName,artistName,collectionName:'Album',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/888801',releaseDate:'2013-06-26'});globalThis.fetch=async (url,options)=>String(url).includes('id=888801')?new Response(JSON.stringify({results:[String(url).includes('country=JP')?hana('高嶺の花子さん','back number'):hana('Takaneno Hanakosan','背號')]}),{headers:{'Content-Type':'application/json'}}):String(url).startsWith('https://itunes.apple.com/')?new Response(JSON.stringify({results:[{kind:'song',trackId:999999,trackName:'Import test',artistName:'Test artist',collectionName:'Test album',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/album/test/999999',artworkUrl100:'',releaseDate:'2026-01-01'},{kind:'song',trackId:999998,trackName:'Solo test',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999998'},{kind:'song',trackId:999997,trackName:'Duet test',artistName:'ROSÉ & Bruno Mars',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999997'},{kind:'song',trackId:999996,trackName:'Song (Live)',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999996'},{kind:'song',trackId:999995,trackName:'Song (feat. Guest)',artistName:'ROSÉ',previewUrl:'https://audio-ssl.itunes.apple.com/test.m4a',trackViewUrl:'https://music.apple.com/tw/song/999995'}]}),{headers:{'Content-Type':'application/json'}}):real(url,options);`);
   let child, origin, cookie, csrf;
   async function boot(overrides = {}) {
     child = spawn(process.execPath, ['--import', pathToFileURL(mock).href, 'server.mjs'], { cwd: root, env: { ...process.env, PORT:'0', HOST:'127.0.0.1', DATA_DIR:dir, NODE_ENV:'test', APP_ORIGIN:'', SERVE_STATIC:'true', ADMIN_PASSWORD:'local-integration-password-only', SONG_LISTS: 'false', ...overrides }, stdio:['ignore','pipe','pipe'] });
@@ -114,6 +114,13 @@ test('admin authorization, release states, import, and restart persistence', asy
     assert.equal((await request('/api/admin/search?q=test')).status,429);
     assert.equal((await (await request('/api/catalog')).json()).length,3);
   });
+  await t.test('Japanese imports keep the original title and search by the Taiwan store name',async()=>{
+    const response=await request('/api/admin/import',{method:'POST',body:'{"ids":[888801],"categories":{"888801":"boy"},"region":"jp"}'});
+    assert.deepEqual(await response.json(),{imported:1,skipped:0});
+    const song=(await (await request('/api/admin/songs')).json()).find(s=>s.id===888801);
+    assert.deepEqual([song.title,song.artist,song.region,song.status,song.category],['高嶺の花子さん','back number','jp','draft','boy']);
+    assert.deepEqual(song.aliases,{title:['Takaneno Hanakosan'],artist:['背號']});
+  });
   await stop(); await boot();
   await t.test('database and login persist across restart with the original cookie and CSRF token',async()=>{
     const session = await request('/api/admin/session');
@@ -128,7 +135,7 @@ test('admin authorization, release states, import, and restart persistence', asy
     // Age alone must not invalidate an otherwise valid persistent session.
     saved.prepare("UPDATE admin_sessions SET createdAt='2000-01-01T00:00:00Z'").run();saved.close();
     assert.equal((await request('/api/admin/session')).status,200);
-    const rows=await (await request('/api/admin/songs')).json();assert.equal(rows.length,38);assert.equal(rows.find(s=>s.id===ids[2]).region,'tw');assert.equal(rows.find(s=>s.id===999999).region,'tw');
+    const rows=await (await request('/api/admin/songs')).json();assert.equal(rows.length,39);assert.equal(rows.find(s=>s.id===ids[2]).region,'tw');assert.equal(rows.find(s=>s.id===999999).region,'tw');
     assert.equal(rows.find(s=>s.id===ids[0]).status,'archived');assert.equal(rows.find(s=>s.id===ids[1]).category,'other');
     assert.equal(rows.find(s=>s.id===ids[2]).year,'2004');
     assert.equal((await (await request('/api/catalog')).json()).length,3);

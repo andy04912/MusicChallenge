@@ -60,3 +60,34 @@ test('a chart containing only excluded versions is valid and does not query look
   const chart=createCharts({fetchFeed:async()=>response([{...entry(10),name:'Song (Live)'}]),lookup:async()=>assert.fail('No lookup expected')});
   assert.deepEqual((await chart('mandopop')).songs,[]);
 });
+const storeEntry = (id, name, artist, genre = '14') => ({'im:name':{label:name},'im:artist':{label:artist},'im:image':[{label:'small'},{label:'large'}],id:{label:`https://music.apple.com/tw/song/${id}`,attributes:{'im:id':String(id)}},category:{attributes:{'im:id':genre}},'im:releaseDate':{label:'2023-04-12T00:00:00-07:00'}});
+const storeResponse = entry => new Response(JSON.stringify({feed:{updated:{label:'2026-12-24T05:24:43-07:00'},entry}}));
+test('Western songs come from both Taiwan charts by title script and genre, once each and renumbered',async()=>{
+  const urls=[];
+  const song=(id,name,artistName,genre)=>({...entry(id,genre),name,artistName});
+  const chart=createCharts({fetchFeed:async url=>{
+    urls.push(url);
+    return url.includes('most-played')
+      ? response([song(1,'後來','歌手'),song(2,'Dynamite','BTS','51'),song(3,'STAY','樂洛伊小子 & Justin Bieber','14'),song(4,'想和你','陳華','14')])
+      : storeResponse([storeEntry(3,'STAY','樂洛伊小子 & Justin Bieber'),storeEntry(5,'Enough','周深'),storeEntry(6,'This Love','魔力紅樂團'),storeEntry(7,'Closer (feat. Halsey)','The Chainsmokers'),storeEntry(8,'ถ้าบอก','Cykko'),storeEntry(12,'Swim','BTS')]);
+  },lookup:async ids=>{assert.deepEqual(ids,[3,6]);return ids.map(id=>({id,preview:'https://audio-ssl.itunes.apple.com/a.m4a'}));}});
+  const data=await chart('western');
+  assert.deepEqual(data.songs.map(s=>[s.id,s.rank,s.region,s.unavailable]),[[3,1,'en',false],[6,2,'en',false]]);
+  assert.equal(data.title,'台灣熱門・英文');
+  assert.ok(urls.every(url=>url.includes('/tw/')));
+  assert.ok(data.songs.every(s=>!('genreIds' in s)));
+});
+test('Japanese uses its own Taiwan chart, tolerates a missing date and shares a feed with other tabs only when needed',async()=>{
+  const urls=[];
+  const chart=createCharts({fetchFeed:async url=>{
+    urls.push(url);const first=storeEntry(9,'アイドル','YOASOBI','27'),second=storeEntry(10,'Moon&Sun','YUNARIS','27');delete second['im:releaseDate'];
+    return url.includes('genre=27')?storeResponse([first,second]):url.includes('genre=14')?storeResponse(storeEntry(11,'Only one','Singer')):response([entry(20)]);
+  },lookup:async()=>[]});
+  const data=await chart('jpop');
+  assert.deepEqual(data.songs.map(s=>[s.id,s.rank,s.year,s.artwork,s.region]),[[9,1,'2023','large','jp'],[10,2,'','large','jp']]);
+  assert.equal(data.updatedAt,'2026-12-24T05:24:43-07:00');assert.equal(urls.length,1);
+  await chart('mandopop');
+  // Apple returns an object instead of a list when a chart has a single song.
+  assert.deepEqual((await chart('western')).songs.map(s=>s.id),[11]);
+  assert.equal(urls.length,3);
+});

@@ -164,18 +164,40 @@ async function apple(path, params) {
   appleNextRequest = Date.now() + 3100;
   try {
     const url = new URL(path, 'https://itunes.apple.com');
-    url.search = new URLSearchParams({ ...params, country: 'TW', entity: 'song' });
+    url.search = new URLSearchParams({ country: 'TW', ...params, entity: 'song' });
     const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error(`Apple ${response.status}`);
     return (await response.json()).results;
   } catch { throw fail(502, 'Apple 曲庫暫時無法連線，請稍後重試。'); }
+}
+// Work that follows another lookup waits for its turn instead of failing.
+async function appleInTurn(path, params) {
+  while (Date.now() < appleNextRequest) await new Promise(done => setTimeout(done, appleNextRequest - Date.now()));
+  return apple(path, params);
+}
+// The Taiwan store translates or romanizes many foreign titles, but players
+// type the original. Ask the home store by the same track ID and keep the local
+// names as aliases. Taiwan names remain if the home store has no answer.
+const homeStores = { en: 'US', jp: 'JP' };
+async function withOriginalNames(songs, region) {
+  if (!homeStores[region] || !songs.length) return songs;
+  let originals;
+  try { originals = new Map((await appleInTurn('/lookup', { id: songs.map(song => song.id).join(','), country: homeStores[region] })).map(song => [song.trackId, song])); }
+  catch { return songs; }
+  return songs.map(song => {
+    const original = originals.get(song.id);
+    if (!original?.trackName || !original.artistName) return song;
+    const { trackName: title, artistName: artist } = original;
+    const aliases = { title: title === song.title ? [] : [song.title], artist: artist === song.artist ? [] : [song.artist] };
+    return { ...song, title, artist, ...(aliases.title.length || aliases.artist.length ? { aliases } : {}) };
+  });
 }
 function fromApple(song, category = 'other', region = 'other') {
   if (song.kind !== 'song' || !song.previewUrl?.startsWith('https://') || !song.trackId) return null;
   const row = { id: song.trackId, title: song.trackName, artist: song.artistName, album: song.collectionName || '', artwork: song.artworkUrl100 || '', preview: song.previewUrl, url: song.trackViewUrl, year: (song.releaseDate || '').slice(0, 4), category, region };
   return { ...row, ...classifySong(row) };
 }
-const getChart = createCharts({ lookup: async ids => (await apple('/lookup', { id: ids.join(','), limit: '200' })).map(song => fromApple(song)).filter(Boolean) });
+const getChart = createCharts({ lookup: async ids => (await appleInTurn('/lookup', { id: ids.join(','), limit: '200' })).map(song => fromApple(song)).filter(Boolean) });
 const publishedQuery = db.prepare(`SELECT ${columns} FROM songs WHERE status='published' AND categoryReview=0 ORDER BY artist,title`);
 const getPublishedSongs = () => publishedQuery.all().filter(song => !excludedVersionReason(song));
 const aliasQuery = db.prepare("SELECT id,aliases FROM songs WHERE status='published' AND aliases<>''");
@@ -271,7 +293,8 @@ const server = createServer(async (req, res) => {
         if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || Object.entries(overrides).some(([id, value]) => !ids.includes(Number(id)) || !['girl','boy','other','pending'].includes(value))) throw fail(400, '歌曲分類不正確。');
         const region = input.region ?? 'other';
         if (!songRegions.includes(region)) throw fail(400, '歌曲地區不正確。');
-        const songs = (await apple('/lookup', { id: ids.join(',') })).filter(s => ids.includes(s.trackId)).map(s => fromApple(s, 'other', region)).filter(s => s && !excludedVersionReason(s)).map(song => Object.hasOwn(overrides, song.id) ? { ...song, ...manualCategory(overrides[song.id]) } : song);
+        const found = (await appleInTurn('/lookup', { id: ids.join(',') })).filter(s => ids.includes(s.trackId)).map(s => fromApple(s, 'other', region)).filter(s => s && !excludedVersionReason(s));
+        const songs = (await withOriginalNames(found, region)).filter(s => !excludedVersionReason(s)).map(song => Object.hasOwn(overrides, song.id) ? { ...song, ...manualCategory(overrides[song.id]) } : song);
         let imported = 0;
         db.exec('BEGIN');
         try { for (const song of songs) imported += Number(addSong(song).changes); db.exec('COMMIT'); }
