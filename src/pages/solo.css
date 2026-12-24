@@ -639,3 +639,14 @@
     font-size: 8px;
   }
 }
+/* Small phones: four catalogs or decades share one row so the next step stays
+   on screen. */
+@media (max-height: 620px) and (max-width: 767px) {
+  .solo-choices:has(button:nth-child(4)) > div {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .solo-choices:has(button:nth-child(4)) button {
+    padding-inline: 2px;
+    font-size: 13px;
+  }
+}

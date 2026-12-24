@@ -28,6 +28,7 @@ test(
           APP_ORIGIN: "",
           SERVE_STATIC: "false",
           ADMIN_PASSWORD: "party-api-integration-only",
+          SONG_LISTS: "false",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });

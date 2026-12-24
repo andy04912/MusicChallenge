@@ -6,6 +6,7 @@ import {
 } from "@phosphor-icons/react";
 import { request, cachedResponse } from "../lib/api.js";
 import LoadingState from "../components/LoadingState.jsx";
+import { regions } from "../../regions.mjs";
 export default function LeaderboardPage() {
   const [mode, setMode] = useState("classic"),
     [region, setRegion] = useState("all");
@@ -101,8 +102,11 @@ export default function LeaderboardPage() {
           }}
         >
           <option value="all">所有曲庫</option>
-          <option value="tw">華語</option>
-          <option value="kr">K-POP</option>
+          {Object.entries(regions).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </div>
       <p className="board-caption">每位玩家保留最佳成績 · 結束挑戰後上榜</p>
@@ -137,7 +141,7 @@ export default function LeaderboardPage() {
                 <span>
                   {mode === "endless"
                     ? `猜中 ${entry.correct} 首`
-                    : `${entry.region === "tw" ? "華語" : "K-POP"} · 猜中 ${entry.correct} / ${entry.played} 首`}
+                    : `${regions[entry.region] || regions.kr} · 猜中 ${entry.correct} / ${entry.played} 首`}
                 </span>
               </div>
               <b>

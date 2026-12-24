@@ -1,4 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
+import { isRegion } from "./regions.mjs";
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const norm = (value) =>
   String(value || "")
@@ -289,7 +290,7 @@ export function createPartyService({
       decade: input.decade ?? "all",
     };
     if (
-      !["tw", "kr"].includes(settings.region) ||
+      !isRegion(settings.region) ||
       !["all", "boy", "girl", "other"].includes(settings.category) ||
       !["all", "2000s", "2010s", "2020s"].includes(settings.decade)
     )

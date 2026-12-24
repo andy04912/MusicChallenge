@@ -8,7 +8,10 @@ import { createCharts } from './charts.mjs';
 import { classifySong, manualCategory, excludedVersionReason } from './classify.mjs';
 import { gzipSync } from 'node:zlib';
 import { createGameplayHandler } from './game-service.mjs';
+import { regions } from './regions.mjs';
 
+const songRegions = [...Object.keys(regions), 'other'];
+const regionCheck = `CHECK(region IN (${songRegions.map(code => `'${code}'`).join(',')}))`;
 const base = fileURLToPath(new URL('.', import.meta.url));
 const password = process.env.ADMIN_PASSWORD || '';
 if (password.length < 16 || password === 'replace-with-a-long-unique-password') {
@@ -38,25 +41,65 @@ const seed = JSON.parse(await readFile(resolve(base, 'seeds/catalog.json'), 'utf
 if (!db.prepare('PRAGMA table_info(songs)').all().some(column => column.name === 'region')) {
   db.exec('BEGIN');
   try {
-    db.exec("ALTER TABLE songs ADD COLUMN region TEXT NOT NULL DEFAULT 'other' CHECK(region IN ('tw','kr','other'))");
+    db.exec(`ALTER TABLE songs ADD COLUMN region TEXT NOT NULL DEFAULT 'other' ${regionCheck}`);
     const classify = db.prepare("UPDATE songs SET region='kr' WHERE id=?");
     for (const song of seed) classify.run(song.id);
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
 // Keep existing operator classifications intact during this additive migration.
-for (const [name, definition] of Object.entries({ categoryReview: 'INTEGER NOT NULL DEFAULT 0', categorySource: "TEXT NOT NULL DEFAULT 'legacy'", categoryReason: "TEXT NOT NULL DEFAULT '既有分類，可逐曲重新判斷'" })) {
+for (const [name, definition] of Object.entries({ categoryReview: 'INTEGER NOT NULL DEFAULT 0', categorySource: "TEXT NOT NULL DEFAULT 'legacy'", categoryReason: "TEXT NOT NULL DEFAULT '既有分類，可逐曲重新判斷'", aliases: "TEXT NOT NULL DEFAULT ''" })) {
   if (!db.prepare('PRAGMA table_info(songs)').all().some(column => column.name === name)) db.exec(`ALTER TABLE songs ADD COLUMN ${name} ${definition}`);
 }
+// SQLite cannot alter a CHECK, so adding a catalog copies the table once. The
+// stored definition keeps every column; a count mismatch rolls everything back.
+const songsDefinition = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='songs'").get().sql;
+if (!songsDefinition.includes(regionCheck)) {
+  const next = songsDefinition.replace(/CHECK\s*\(\s*region IN \([^)]*\)\s*\)/, regionCheck).replace(/^CREATE TABLE\s+(?:"songs"|songs)/, 'CREATE TABLE songs_next');
+  if (!next.includes(regionCheck) || !next.startsWith('CREATE TABLE songs_next')) throw new Error('Unrecognized songs table; restore a backup before upgrading.');
+  const count = table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`DROP TABLE IF EXISTS songs_next; ${next}; INSERT INTO songs_next SELECT * FROM songs;`);
+    if (count('songs') !== count('songs_next')) throw new Error('Song migration lost rows.');
+    db.exec('DROP TABLE songs; ALTER TABLE songs_next RENAME TO songs; COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
 const columns = 'id,title,artist,album,artwork,preview,url,year,category,region';
-const importColumns = `${columns},categoryReview,categorySource,categoryReason`;
+// Other names people may type: translations, romanized titles, local artist names.
+const importColumns = `${columns},categoryReview,categorySource,categoryReason,aliases`;
 const insert = db.prepare(`INSERT OR IGNORE INTO songs (${importColumns}) VALUES (${importColumns.split(',').map(() => '?').join(',')})`);
-const addSong = song => insert.run(...importColumns.split(',').map(k => song[k]));
+const addSong = song => insert.run(...importColumns.split(',').map(k => k === 'aliases' ? (song.aliases ? JSON.stringify(song.aliases) : '') : song[k]));
 if (!db.prepare("SELECT value FROM settings WHERE key='seeded'").get()) {
   db.exec('BEGIN');
   try {
     for (const song of seed) addSong({ ...song, ...classifySong(song), region: 'kr' });
     db.prepare("INSERT INTO settings VALUES ('seeded','1')").run();
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+// Curated lists join an existing catalog exactly once, always as drafts: the
+// operator decides what opens. Songs already in the catalog keep their state,
+// and anything removed later stays removed because a list never runs again.
+const songLists = process.env.SONG_LISTS === 'false' ? [] : ['taiwan-western-japanese-2026'];
+for (const name of songLists) {
+  const key = `list:${name}`;
+  if (db.prepare('SELECT value FROM settings WHERE key=?').get(key)) continue;
+  const list = JSON.parse(await readFile(resolve(base, `seeds/${name}.json`), 'utf8'));
+  // The admin list shows the newest first, so stagger the times to keep each
+  // list in its own order, most popular on top.
+  const arrange = db.prepare('UPDATE songs SET updatedAt=? WHERE id=?'), started = Date.now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    let added = 0;
+    for (const [index, song] of list.entries()) {
+      // Voices are listed per song: a producer's singer changes with every track.
+      const voice = { categoryReview: 0, categorySource: 'auto', categoryReason: '歌單逐曲標註的主唱' };
+      if (excludedVersionReason(song) || !Number(addSong({ ...song, ...voice }).changes)) continue;
+      arrange.run(new Date(started - index).toISOString(), song.id);
+      added++;
+    }
+    db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run(key, String(added));
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }
@@ -121,20 +164,43 @@ async function apple(path, params) {
   appleNextRequest = Date.now() + 3100;
   try {
     const url = new URL(path, 'https://itunes.apple.com');
-    url.search = new URLSearchParams({ ...params, country: 'TW', entity: 'song' });
+    url.search = new URLSearchParams({ country: 'TW', ...params, entity: 'song' });
     const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error(`Apple ${response.status}`);
     return (await response.json()).results;
   } catch { throw fail(502, 'Apple 曲庫暫時無法連線，請稍後重試。'); }
+}
+// Work that follows another lookup waits for its turn instead of failing.
+async function appleInTurn(path, params) {
+  while (Date.now() < appleNextRequest) await new Promise(done => setTimeout(done, appleNextRequest - Date.now()));
+  return apple(path, params);
+}
+// The Taiwan store translates or romanizes many foreign titles, but players
+// type the original. Ask the home store by the same track ID and keep the local
+// names as aliases. Taiwan names remain if the home store has no answer.
+const homeStores = { en: 'US', jp: 'JP' };
+async function withOriginalNames(songs, region) {
+  if (!homeStores[region] || !songs.length) return songs;
+  let originals;
+  try { originals = new Map((await appleInTurn('/lookup', { id: songs.map(song => song.id).join(','), country: homeStores[region] })).map(song => [song.trackId, song])); }
+  catch { return songs; }
+  return songs.map(song => {
+    const original = originals.get(song.id);
+    if (!original?.trackName || !original.artistName) return song;
+    const { trackName: title, artistName: artist } = original;
+    const aliases = { title: title === song.title ? [] : [song.title], artist: artist === song.artist ? [] : [song.artist] };
+    return { ...song, title, artist, ...(aliases.title.length || aliases.artist.length ? { aliases } : {}) };
+  });
 }
 function fromApple(song, category = 'other', region = 'other') {
   if (song.kind !== 'song' || !song.previewUrl?.startsWith('https://') || !song.trackId) return null;
   const row = { id: song.trackId, title: song.trackName, artist: song.artistName, album: song.collectionName || '', artwork: song.artworkUrl100 || '', preview: song.previewUrl, url: song.trackViewUrl, year: (song.releaseDate || '').slice(0, 4), category, region };
   return { ...row, ...classifySong(row) };
 }
-const getChart = createCharts({ lookup: async ids => (await apple('/lookup', { id: ids.join(','), limit: '200' })).map(song => fromApple(song)).filter(Boolean) });
+const getChart = createCharts({ lookup: async ids => (await appleInTurn('/lookup', { id: ids.join(','), limit: '200' })).map(song => fromApple(song)).filter(Boolean) });
 const publishedQuery = db.prepare(`SELECT ${columns} FROM songs WHERE status='published' AND categoryReview=0 ORDER BY artist,title`);
 const getPublishedSongs = () => publishedQuery.all().filter(song => !excludedVersionReason(song));
+const aliasQuery = db.prepare("SELECT id,aliases FROM songs WHERE status='published' AND aliases<>''");
 const publishedSongQuery = db.prepare(`SELECT ${columns} FROM songs WHERE id=? AND status='published' AND categoryReview=0`);
 const getPublishedSong = id => {
   const song = publishedSongQuery.get(id);
@@ -173,7 +239,10 @@ const server = createServer(async (req, res) => {
     if (await gameplay.handle(req, res, url)) return;
     // Setup and autocomplete need searchable metadata only. Audio/artwork and
     // store links arrive with the current round/revealed answer, not 558 songs.
-    if (method === 'GET' && path === '/api/catalog') return json(res, 200, getPublishedSongs().map(({ id, title, artist, year, category, region }) => ({ id, title, artist, year, category, region })));
+    if (method === 'GET' && path === '/api/catalog') {
+      const aliases = new Map(aliasQuery.all().map(row => [row.id, JSON.parse(row.aliases)]));
+      return json(res, 200, getPublishedSongs().map(({ id, title, artist, year, category, region }) => ({ id, title, artist, year, category, region, ...(aliases.has(id) ? { aliases: aliases.get(id) } : {}) })));
+    }
     if (path === '/api/admin/login' && method === 'POST') {
       sameOrigin(req);
       // Do not trust spoofable forwarding headers. A reverse proxy shares this budget.
@@ -204,7 +273,7 @@ const server = createServer(async (req, res) => {
         sessionCookie(res, '', 0);
         return json(res, 200, { ok: true });
       }
-      if (path === '/api/admin/songs' && method === 'GET') return json(res, 200, db.prepare('SELECT * FROM songs ORDER BY updatedAt DESC,id DESC').all().map(song => ({ ...song, excludedReason: excludedVersionReason(song) })));
+      if (path === '/api/admin/songs' && method === 'GET') return json(res, 200, db.prepare('SELECT * FROM songs ORDER BY updatedAt DESC,id DESC').all().map(song => ({ ...song, aliases: song.aliases ? JSON.parse(song.aliases) : null, excludedReason: excludedVersionReason(song) })));
       if (path === '/api/admin/charts' && method === 'GET') {
         const chart = await getChart(url.searchParams.get('type'));
         const existing = new Set(db.prepare('SELECT id FROM songs').all().map(s => s.id));
@@ -223,8 +292,9 @@ const server = createServer(async (req, res) => {
         if (input.category !== undefined) throw fail(400, '請逐首設定分類。');
         if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || Object.entries(overrides).some(([id, value]) => !ids.includes(Number(id)) || !['girl','boy','other','pending'].includes(value))) throw fail(400, '歌曲分類不正確。');
         const region = input.region ?? 'other';
-        if (!['tw','kr','other'].includes(region)) throw fail(400, '歌曲地區不正確。');
-        const songs = (await apple('/lookup', { id: ids.join(',') })).filter(s => ids.includes(s.trackId)).map(s => fromApple(s, 'other', region)).filter(s => s && !excludedVersionReason(s)).map(song => Object.hasOwn(overrides, song.id) ? { ...song, ...manualCategory(overrides[song.id]) } : song);
+        if (!songRegions.includes(region)) throw fail(400, '歌曲地區不正確。');
+        const found = (await appleInTurn('/lookup', { id: ids.join(',') })).filter(s => ids.includes(s.trackId)).map(s => fromApple(s, 'other', region)).filter(s => s && !excludedVersionReason(s));
+        const songs = (await withOriginalNames(found, region)).filter(s => !excludedVersionReason(s)).map(song => Object.hasOwn(overrides, song.id) ? { ...song, ...manualCategory(overrides[song.id]) } : song);
         let imported = 0;
         db.exec('BEGIN');
         try { for (const song of songs) imported += Number(addSong(song).changes); db.exec('COMMIT'); }
@@ -239,7 +309,7 @@ const server = createServer(async (req, res) => {
         }
         if (input.category !== undefined && !['girl','boy','other','pending','auto'].includes(input.category)) throw fail(400, '歌曲分類不正確。');
         if (input.region !== undefined) {
-          if (!['tw','kr','other'].includes(input.region)) throw fail(400, '歌曲地區不正確。');
+          if (!songRegions.includes(input.region)) throw fail(400, '歌曲地區不正確。');
           updates.push(['region', input.region]);
         }
         if (input.year !== undefined) {

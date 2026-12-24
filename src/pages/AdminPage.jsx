@@ -113,6 +113,7 @@ function SongRow({
         <p>
           {[song.artist, song.album, song.year].filter(Boolean).join(" · ")}
         </p>
+        {aliasText(song) && <p>也能搜尋：{aliasText(song)}</p>}
         {!discovery && <SongYear song={song} onYear={onYear} />}
       </div>
       <div className="row-tags">
@@ -168,6 +169,23 @@ function SongRow({
       </button>
     </div>
   );
+}
+const topHundred = "Apple Music 台灣 Top 100，依曲風分類，保留總榜名次。";
+const charts = {
+  mandopop: { title: "台灣熱門・華語", source: topHundred },
+  kpop: { title: "台灣熱門・K-POP", source: topHundred },
+  western: {
+    title: "台灣熱門・英文",
+    source:
+      "Apple 沒有台灣的西洋榜，這裡合併台灣 Top 100 與流行樂下載榜中的西洋歌，重新編號，數量較少。",
+  },
+  jpop: {
+    title: "台灣熱門・日文",
+    source: "Apple 台灣 J-Pop 下載排行，前 100 名。",
+  },
+};
+function aliasText({ aliases }) {
+  return [...(aliases?.title || []), ...(aliases?.artist || [])].join("、");
 }
 function AdminPreview({ song, onClose, onError }) {
   const audio = useRef(null);
@@ -316,7 +334,7 @@ export default function AdminPage() {
               : !song.categoryReview && song.category === category)) &&
           (region === "all" || song.region === region) &&
           matchesDecade(song.year, decade) &&
-          `${song.title} ${song.artist} ${song.album} ${song.year || ""}`
+          `${song.title} ${song.artist} ${song.album} ${song.year || ""} ${aliasText(song)}`
             .toLowerCase()
             .includes(query.trim().toLowerCase()),
       ),
@@ -684,8 +702,12 @@ export default function AdminPage() {
             >
               {Object.entries({
                 search: "搜尋歌名／歌手",
-                mandopop: "台灣熱門・華語",
-                kpop: "台灣熱門・K-POP",
+                ...Object.fromEntries(
+                  Object.entries(charts).map(([key, chart]) => [
+                    key,
+                    chart.title,
+                  ]),
+                ),
               }).map(([key, label]) => (
                 <button
                   key={key}
@@ -699,12 +721,8 @@ export default function AdminPage() {
             {source !== "search" ? (
               <div className="chart-heading">
                 <div>
-                  <h2>
-                    {source === "mandopop"
-                      ? "台灣熱門・華語"
-                      : "台灣熱門・K-POP"}
-                  </h2>
-                  <p>Apple Music 台灣 Top 100，依曲風分類，保留總榜名次。</p>
+                  <h2>{charts[source].title}</h2>
+                  <p>{charts[source].source}</p>
                   <p className="small muted">{chartTime}</p>
                 </div>
                 <button
@@ -820,11 +838,7 @@ export default function AdminPage() {
                 label="匯入曲庫類型"
                 value={importRegion}
                 onChange={setImportRegion}
-                options={{
-                  other: regionLabels.other,
-                  tw: regionLabels.tw,
-                  kr: regionLabels.kr,
-                }}
+                options={{ other: regionLabels.other, ...regionLabels }}
               />
               <button
                 className="small-button publish"
@@ -860,7 +874,7 @@ export default function AdminPage() {
             <p className="small muted">
               {source === "search"
                 ? "請選擇匯入曲庫；「其他／待分類」不會出題。"
-                : "依 Apple 曲風預選曲庫，仍可手動調整。K-POP 可能包含英文作品。"}
+                : "依榜單預選曲庫，仍可手動調整。加入英文或日文歌時會自動換成原文歌名，台灣譯名留作搜尋別名。"}
             </p>
             <p className="small muted">
               已過濾 Live／Feat

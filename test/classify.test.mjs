@@ -42,3 +42,11 @@ test('excludes explicit featured credits without excluding ordinary collaboratio
   assert.equal(excludedVersionReason({title:'APT.',artist:'ROSÉ & Bruno Mars'}),null);
   assert.equal(excludedVersionReason({title:'Solo',album:'Album (feat. Guest)'}),null); // album-level feature is not a track credit
 });
+test('voices reviewed in the song list carry over to solo singers, never to producers or duets',()=>{
+  const voice=(title,artist)=>{const r=classifySong({id:1,title,artist});return r.categoryReview?'pending':r.category;};
+  assert.equal(voice('新曲','米津玄師'),'boy');
+  assert.equal(voice('新曲','あいみょん'),'girl');
+  assert.equal(voice('New song','魔力紅樂團'),'boy');
+  for(const producer of ['Alan Walker','The Chainsmokers','David Guetta'])assert.equal(voice('New song',producer),'pending');
+  assert.equal(voice('New song','米津玄師 & 宇多田ヒカル'),'other');
+});

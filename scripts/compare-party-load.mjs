@@ -34,6 +34,7 @@ for (const [name, source, compact] of [
       SERVE_STATIC: "false",
       APP_ORIGIN: "",
       ADMIN_PASSWORD: "isolated-load-benchmark-only",
+      SONG_LISTS: "false",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

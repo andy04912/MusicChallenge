@@ -4,8 +4,22 @@ import { readFileSync } from 'node:fs';
 const artists = JSON.parse(readFileSync(new URL('./seeds/vocal-artists.json', import.meta.url), 'utf8'));
 const seeds = JSON.parse(readFileSync(new URL('./seeds/catalog.json', import.meta.url), 'utf8'));
 const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+const list = JSON.parse(readFileSync(new URL('./seeds/taiwan-western-japanese-2026.json', import.meta.url), 'utf8'));
 const performers = new Map(Object.entries(artists).flatMap(([category, names]) => names.flatMap(name => name.split('|').map(alias => [normalize(alias), category]))));
-const knownSongs = new Map(seeds.map(song => [song.id, song]));
+// Reuse the voices reviewed song by song in the list, but only for a solo credit
+// that is consistent. Producers are left out: their singers change every time.
+const producers = new Set(['alan walker', 'the chainsmokers', 'david guetta']);
+const voices = new Map();
+for (const song of list) if (!/[,&×+]/.test(song.artist)) for (const name of new Set([song.artist, ...song.aliases.artist].map(normalize))) {
+  const count = voices.get(name) || { total: 0 };
+  count.total++; count[song.category] = (count[song.category] || 0) + 1;
+  voices.set(name, count);
+}
+for (const [name, { total, ...count }] of voices) {
+  const [category, songs] = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+  if (!performers.has(name) && !producers.has(name) && songs / total >= 0.8) performers.set(name, category);
+}
+const knownSongs = new Map([...list, ...seeds].map(song => [song.id, song]));
 const pending = reason => ({ category: 'other', categoryReview: 1, categorySource: 'auto', categoryReason: reason });
 function credits(value) {
   if (performers.has(normalize(value))) return [value];

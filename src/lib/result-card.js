@@ -1,3 +1,4 @@
+import { regions } from "../../regions.mjs";
 export const CARD_WIDTH = 1080;
 export const CARD_HEIGHT = 1350;
 const ink = "#202024",
@@ -21,7 +22,7 @@ export function resultFacts(result) {
           : 0,
     played,
     correct,
-    region: result.settings?.region === "tw" ? "華語" : "K-POP",
+    region: regions[result.settings?.region] || regions.kr,
     voice:
       { all: "不限聲音", girl: "女聲", boy: "男聲", other: "男女合唱" }[
         result.settings?.category

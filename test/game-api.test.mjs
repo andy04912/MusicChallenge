@@ -23,6 +23,7 @@ test("guest cookies, origin protection, independent room seats, SSE barriers and
         APP_ORIGIN: "",
         SERVE_STATIC: "false",
         ADMIN_PASSWORD: "integration-game-password",
+        SONG_LISTS: "false",
         BUY_ME_A_COFFEE_URL: "https://evil.test/donate",
       },
       stdio: ["ignore", "pipe", "pipe"],

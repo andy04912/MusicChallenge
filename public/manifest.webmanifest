@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Music Challenge",
   "short_name": "Music Challenge",
-  "description": "華語與 K-POP 猜歌挑戰，從一秒試聽開始。",
+  "description": "華語、K-POP、英文、日文猜歌挑戰，從一秒試聽開始。",
   "lang": "zh-Hant",
   "start_url": "/",
   "scope": "/",
