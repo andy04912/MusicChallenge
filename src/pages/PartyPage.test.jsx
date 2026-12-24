@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import PartyPage from "./PartyPage.jsx";
 import QRCode from "qrcode";
 const audio = vi.hoisted(() => ({ engines: [], order: [] }));
@@ -310,6 +310,36 @@ test("host next round only prepares audio; it never auto starts", async () => {
   expect(
     audio.engines.every((engine) => engine.play.mock.calls.length === 0),
   ).toBe(true);
+});
+test("focused play mode lasts from the first song to the podium without toggling between songs", async () => {
+  const setGameActive = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={["/party/Party_Code12"]}>
+      <Routes>
+        <Route element={<Outlet context={{ setGameActive }} />}>
+          <Route path="/party/:code" element={<PartyPage />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+  const play = await screen.findByRole("button", { name: "播放並開始作答" });
+  await waitFor(() => expect(play).toBeEnabled());
+  expect(setGameActive).not.toHaveBeenCalledWith(true);
+  await user.click(play);
+  const reveal = await screen.findByRole("button", { name: "揭曉答案" });
+  expect(setGameActive).toHaveBeenLastCalledWith(true);
+  setGameActive.mockClear();
+  await user.click(reveal);
+  await user.click(
+    await screen.findByRole("button", { name: /下一首・準備播放/ }),
+  );
+  await screen.findByText("播放後才會開放手機作答。");
+  expect(setGameActive).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "結束" }));
+  await user.click(screen.getByRole("button", { name: "結束並頒獎" }));
+  await screen.findByRole("heading", { name: "派對最終成績" });
+  expect(setGameActive).toHaveBeenLastCalledWith(false);
 });
 test("QR uses a reachable LAN origin and preserves the room code", async () => {
   open();
