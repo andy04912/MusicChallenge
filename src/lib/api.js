@@ -1,3 +1,4 @@
+import { regions } from "../../regions.mjs";
 // Memory only: share navigation data between routes, never persist identities,
 // room state or answers in the service worker / browser storage.
 const responses = new Map(),
@@ -179,8 +180,7 @@ export function appleURL(song) {
   }
 }
 export const regionLabels = {
-  tw: "華語",
-  kr: "K-POP",
+  ...regions,
   other: "其他／待分類",
 };
 export const categoryLabels = {

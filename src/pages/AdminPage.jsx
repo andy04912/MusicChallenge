@@ -113,6 +113,7 @@ function SongRow({
         <p>
           {[song.artist, song.album, song.year].filter(Boolean).join(" · ")}
         </p>
+        {aliasText(song) && <p>也能搜尋：{aliasText(song)}</p>}
         {!discovery && <SongYear song={song} onYear={onYear} />}
       </div>
       <div className="row-tags">
@@ -168,6 +169,9 @@ function SongRow({
       </button>
     </div>
   );
+}
+function aliasText({ aliases }) {
+  return [...(aliases?.title || []), ...(aliases?.artist || [])].join("、");
 }
 function AdminPreview({ song, onClose, onError }) {
   const audio = useRef(null);
@@ -316,7 +320,7 @@ export default function AdminPage() {
               : !song.categoryReview && song.category === category)) &&
           (region === "all" || song.region === region) &&
           matchesDecade(song.year, decade) &&
-          `${song.title} ${song.artist} ${song.album} ${song.year || ""}`
+          `${song.title} ${song.artist} ${song.album} ${song.year || ""} ${aliasText(song)}`
             .toLowerCase()
             .includes(query.trim().toLowerCase()),
       ),
@@ -820,11 +824,7 @@ export default function AdminPage() {
                 label="匯入曲庫類型"
                 value={importRegion}
                 onChange={setImportRegion}
-                options={{
-                  other: regionLabels.other,
-                  tw: regionLabels.tw,
-                  kr: regionLabels.kr,
-                }}
+                options={{ other: regionLabels.other, ...regionLabels }}
               />
               <button
                 className="small-button publish"

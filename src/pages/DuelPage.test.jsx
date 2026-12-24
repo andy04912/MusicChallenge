@@ -122,6 +122,14 @@ beforeEach(() => {
             category: "boy",
             year: 2021,
           },
+          {
+            id: 902,
+            title: "Test Song",
+            artist: "Singer",
+            region: "tw",
+            category: "boy",
+            year: 2021,
+          },
         ];
       else if (url === "/api/rooms") data = { ...snapshot, status: "waiting" };
       else if (String(url).endsWith("/play")) {

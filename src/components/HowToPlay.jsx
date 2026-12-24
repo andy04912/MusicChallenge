@@ -27,7 +27,7 @@ const pages = [
     tag: "03 / CHALLENGE",
     title: "五首熱身，還是一路挑戰？",
     text: "經典挑戰玩五首；無限挑戰可以一直下一首，想休息時按結束，保存這次成績。",
-    detail: "排行榜分開記錄兩種模式。華語與 K-POP 各自出題，不混搭。",
+    detail: "排行榜分開記錄兩種模式。華語、K-POP、英文、日文各自出題，不混搭。",
   },
   {
     icon: UsersThreeIcon,

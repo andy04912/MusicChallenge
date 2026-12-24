@@ -18,7 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { appleURL, request, cachedResponse } from "../lib/api.js";
 import { readPlayerName, savePlayerName } from "../lib/player-name.js";
-import { decadeLabels, filterPool } from "../lib/game-logic.js";
+import { decadeLabels, filterPool, openRegions } from "../lib/game-logic.js";
 import {
   roomAction,
   roomPath,
@@ -29,6 +29,7 @@ import PreviewPlayer from "../components/PreviewPlayer.jsx";
 import GuessInput from "../components/GuessInput.jsx";
 import ScoreRoll from "../components/ScoreRoll.jsx";
 import ShareResultButton from "../components/ShareResultButton.jsx";
+import { regions } from "../../regions.mjs";
 import "./duel.css";
 
 const initialSettings = {
@@ -40,8 +41,7 @@ const initialSettings = {
 const labels = {
   classic: "5 首對決",
   endless: "無限對決",
-  kr: "K-POP",
-  tw: "華語",
+  ...regions,
   all: "不限",
   boy: "男聲",
   girl: "女聲",
@@ -505,7 +505,7 @@ export default function DuelPage() {
               <Choice
                 name="曲庫"
                 value={settings.region}
-                options={{ tw: "華語", kr: "K-POP" }}
+                options={openRegions(catalog)}
                 onChange={(region) => setSettings({ ...settings, region })}
               />
               <Choice

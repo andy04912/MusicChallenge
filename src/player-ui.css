@@ -305,6 +305,13 @@ html[data-theme="dark"] .player-shell {
   font-size: 13px;
   line-height: 18px;
 }
+.song-suggestion em {
+  margin-left: 8px;
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 400;
+  color: var(--muted);
+}
 .player-shell .song-suggestion[aria-selected="true"] {
   background: var(--soft-accent);
 }

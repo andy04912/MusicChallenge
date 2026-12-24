@@ -10,12 +10,18 @@ import {
   VinylRecordIcon,
   QuestionIcon,
 } from "@phosphor-icons/react";
-import { filterPool, decadeLabels, songKey } from "../lib/game-logic.js";
+import {
+  filterPool,
+  decadeLabels,
+  openRegions,
+  songKey,
+} from "../lib/game-logic.js";
 import { appleURL, request, cachedResponse } from "../lib/api.js";
 import GuessInput from "../components/GuessInput.jsx";
 import PreviewPlayer from "../components/PreviewPlayer.jsx";
 import Turntable from "../components/Turntable.jsx";
 import SoloResults from "../components/SoloResults.jsx";
+import { regions } from "../../regions.mjs";
 import "./solo.css";
 
 const activeRunKey = "music-challenge-active-run";
@@ -318,7 +324,7 @@ export default function GamePage() {
               </div>
               <Choices
                 label="曲庫"
-                options={{ tw: "華語", kr: "K-POP" }}
+                options={openRegions(catalog)}
                 value={region}
                 onChange={setRegion}
                 disabled={loading || pending}
@@ -335,7 +341,7 @@ export default function GamePage() {
             <>
               <p className="solo-settings-summary">
                 {mode === "classic" ? `經典 ${classicRounds} 首` : "無限挑戰"} ·{" "}
-                {region === "tw" ? "華語" : "K-POP"}
+                {regions[region]}
               </p>
               <Choices
                 label="聲音"

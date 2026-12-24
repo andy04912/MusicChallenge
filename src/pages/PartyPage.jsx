@@ -15,7 +15,7 @@ import {
 import QRCode from "qrcode";
 import { request, appleURL, cachedResponse } from "../lib/api.js";
 import { readPlayerName, savePlayerName } from "../lib/player-name.js";
-import { decadeLabels, filterPool } from "../lib/game-logic.js";
+import { decadeLabels, filterPool, openRegions } from "../lib/game-logic.js";
 import { validRoomCode } from "../lib/room-client.js";
 import {
   partyPath,
@@ -35,6 +35,7 @@ import LoadingState from "../components/LoadingState.jsx";
 import PartyPodium from "../components/PartyPodium.jsx";
 import PartyReady from "../components/PartyReady.jsx";
 import ShareResultButton from "../components/ShareResultButton.jsx";
+import { regions } from "../../regions.mjs";
 import "./party.css";
 
 export function PartyAudio({ preview, status, disabled, onStarted }) {
@@ -734,8 +735,11 @@ export default function PartyPage() {
                   setSettings({ ...settings, region: event.target.value })
                 }
               >
-                <option value="tw">華語</option>
-                <option value="kr">K-POP</option>
+                {Object.entries(openRegions(catalog)).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
@@ -789,7 +793,7 @@ export default function PartyPage() {
           <h2>{room.host?.nickname} 的派對</h2>
           <p>
             {room.playerCount} / {room.capacity} 人 ·{" "}
-            {room.settings.region === "tw" ? "華語" : "K-POP"}
+            {regions[room.settings.region]}
           </p>
           {["ready", "playing", "revealed"].includes(status) && (
             <p>派對進行到第 {room.round} 首，現在加入也能一起猜。</p>

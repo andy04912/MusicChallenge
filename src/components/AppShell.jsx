@@ -51,7 +51,7 @@ export default function AppShell() {
   useEffect(() => {
     document.title = admin
       ? "歌曲管理｜Music Challenge"
-      : "Music Challenge｜華語・K-POP 猜歌";
+      : "Music Challenge｜華語・K-POP・英文・日文 猜歌";
     window.scrollTo(0, 0);
   }, [admin, location.pathname]);
   function toggleTheme() {

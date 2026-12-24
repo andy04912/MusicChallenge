@@ -5,7 +5,7 @@ import {
   CaretLeftIcon,
   CaretRightIcon,
 } from "@phosphor-icons/react";
-import { normalize, searchSongs } from "../lib/game-logic.js";
+import { matchedAlias, normalize, searchSongs } from "../lib/game-logic.js";
 
 export default function GuessInput({
   songs,
@@ -248,7 +248,13 @@ export default function GuessInput({
               : undefined
           }
           aria-describedby="guess-help guess-status"
-          placeholder={disabled ? disabledPlaceholder : "輸入歌名或歌手…"}
+          placeholder={
+            disabled
+              ? disabledPlaceholder
+              : songs[0]?.region === "jp"
+                ? "中文、日文、羅馬拼音都能搜"
+                : "輸入歌名或歌手…"
+          }
           maxLength={200}
           spellCheck={false}
           autoComplete="off"
@@ -296,7 +302,8 @@ export default function GuessInput({
           {suggestions
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
             .map((song, local) => {
-              const index = currentPage * pageSize + local;
+              const index = currentPage * pageSize + local,
+                alias = matchedAlias(song, text);
               return (
                 <button
                   type="button"
@@ -309,8 +316,14 @@ export default function GuessInput({
                   aria-selected={index === activeIndex}
                   {...suggestionAction(() => choose(song), false)}
                 >
-                  <strong>{song.title}</strong>
-                  <span>{song.artist}</span>
+                  <strong>
+                    {song.title}
+                    {alias.title && <em>{alias.title}</em>}
+                  </strong>
+                  <span>
+                    {song.artist}
+                    {alias.artist && <em>{alias.artist}</em>}
+                  </span>
                 </button>
               );
             })}

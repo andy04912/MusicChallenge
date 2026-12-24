@@ -1,6 +1,7 @@
 import { randomBytes, createHash, randomInt } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { makePartyPatch } from "./party-wire.mjs";
+import { isRegion } from "./regions.mjs";
 import {
   createPartyService,
   roomTimeouts,
@@ -101,7 +102,7 @@ function settings(input) {
   };
   if (
     !["classic", "endless"].includes(value.mode) ||
-    !["tw", "kr"].includes(value.region) ||
+    !isRegion(value.region) ||
     !["all", "boy", "girl", "other"].includes(value.category) ||
     !["all", "2000s", "2010s", "2020s"].includes(value.decade)
   )
@@ -618,7 +619,7 @@ export function createGameService({
     if (!["classic", "endless"].includes(mode)) throw fail(400, "模式不正確。");
     const where = ["mode=?"],
       params = [mode];
-    if (region && ["tw", "kr"].includes(region)) {
+    if (isRegion(region)) {
       where.push("region=?");
       params.push(region);
     }
