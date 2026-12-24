@@ -9,9 +9,15 @@ function device(width, height, type) {
     lock: vi.fn(async () => {}),
   });
   vi.stubGlobal("screen", { width, height, orientation });
+  viewport(width, height);
+}
+function viewport(width, height) {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
 }
 function rotate(type) {
   act(() => {
+    viewport(window.innerHeight, window.innerWidth);
     orientation.type = type;
     orientation.dispatchEvent(new Event("change"));
   });
@@ -41,9 +47,13 @@ test("a rotated phone asks to turn back and recovers", () => {
 test("a portrait keyboard that shrinks the viewport is not a rotation", () => {
   device(360, 640, "portrait-primary");
   render(<RotateNotice />);
-  vi.stubGlobal("innerWidth", 360);
-  vi.stubGlobal("innerHeight", 300);
+  viewport(360, 300);
   act(() => void window.dispatchEvent(new Event("resize")));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+test("a portrait page is never covered when the device misreports landscape", () => {
+  device(390, 844, "landscape-primary");
+  render(<RotateNotice />);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 test("tablets, computers and the admin area keep landscape", () => {
@@ -63,6 +73,7 @@ test("tablets, computers and the admin area keep landscape", () => {
 test("older Safari without screen.orientation uses the window angle", () => {
   vi.stubGlobal("screen", { width: 390, height: 844 });
   vi.stubGlobal("orientation", 90);
+  viewport(844, 390);
   render(<RotateNotice />);
   expect(screen.getByRole("alert")).toBeInTheDocument();
 });
