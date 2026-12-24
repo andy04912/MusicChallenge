@@ -8,9 +8,9 @@ import {
   StopIcon,
   UsersThreeIcon,
   QuestionIcon,
-  ArrowLeftIcon,
-  ArrowRightIcon,
+  QrCodeIcon,
   TrophyIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import QRCode from "qrcode";
 import { request, appleURL, cachedResponse } from "../lib/api.js";
@@ -24,10 +24,16 @@ import {
   partyInviteOrigin,
 } from "../lib/party-client.js";
 import { ClipAudio } from "../lib/clip-audio.js";
+import {
+  partyAudioContext,
+  releasePartyAudio,
+  unlockPartyAudio,
+} from "../lib/party-audio.js";
 import GuessInput from "../components/GuessInput.jsx";
 import Turntable from "../components/Turntable.jsx";
 import LoadingState from "../components/LoadingState.jsx";
 import PartyPodium from "../components/PartyPodium.jsx";
+import PartyReady from "../components/PartyReady.jsx";
 import ShareResultButton from "../components/ShareResultButton.jsx";
 import "./party.css";
 
@@ -35,12 +41,14 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
   const engine = useRef(null),
     progress = useRef(null),
     generation = useRef(0),
+    autoStarted = useRef(false),
     callbacks = useRef(onStarted);
   callbacks.current = onStarted;
   const [ready, setReady] = useState(false),
     [playing, setPlaying] = useState(false),
     [busy, setBusy] = useState(false),
     [duration, setDuration] = useState(0),
+    [blocked, setBlocked] = useState(false),
     [error, setError] = useState("");
   async function prepare(player = engine.current) {
     if (!player) return;
@@ -57,7 +65,13 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
     }
   }
   useEffect(() => {
-    const player = new ClipAudio(preview.preview, setPlaying);
+    const player = new ClipAudio(
+      preview.preview,
+      setPlaying,
+      partyAudioContext,
+      undefined,
+      true,
+    );
     engine.current = player;
     setDuration(0);
     void prepare(player);
@@ -99,7 +113,7 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [playing]);
-  async function play() {
+  async function play(automatic = false) {
     if (playing) {
       generation.current++;
       engine.current?.pause();
@@ -109,9 +123,21 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
     const id = ++generation.current;
     setBusy(true);
     setError("");
+    setBlocked(false);
+    // A blocked context waits for a gesture forever instead of failing.
+    const waiting =
+      automatic &&
+      setTimeout(() => {
+        if (id !== generation.current) return;
+        generation.current++;
+        engine.current?.pause();
+        setBusy(false);
+        setBlocked(true);
+      }, 2500);
     try {
-      // Start from the gesture to unlock iOS audio; open guessing only after sound started.
+      // Open guessing only after the sound has really started.
       const data = await engine.current.play(Infinity);
+      clearTimeout(waiting);
       if (!data || id !== generation.current) return;
       setDuration(data.duration);
       if ((await callbacks.current?.(data)) === false) {
@@ -119,6 +145,7 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
         setError("尚未開放作答，請重新播放並開始。");
       }
     } catch {
+      clearTimeout(waiting);
       if (id === generation.current) {
         engine.current?.pause();
         setError("播放失敗，請再試一次。");
@@ -127,6 +154,13 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
       if (id === generation.current) setBusy(false);
     }
   }
+  // Everyone is ready: play this song once by itself.
+  useEffect(() => {
+    if (status !== "ready" || !ready || disabled || autoStarted.current) return;
+    autoStarted.current = true;
+    void play(true);
+  }, [status, ready, disabled]);
+  const waitingForPlayers = ["lobby", "revealed"].includes(status);
   return (
     <div className="party-audio">
       <Turntable playing={playing} loading={!ready && !error} />
@@ -140,20 +174,22 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
                 ? "重新播放完整試聽"
                 : "播放並開始作答"
           }
-          onClick={play}
-          disabled={!ready || disabled || busy || status === "revealed"}
+          onClick={() => play()}
+          disabled={!ready || disabled || busy || waitingForPlayers}
         >
           {playing ? <StopIcon weight="fill" /> : <PlayIcon weight="fill" />}
           <span>
             {!ready
-              ? "準備中"
+              ? "載入中"
               : busy
                 ? "開放作答中"
                 : playing
                   ? "停止播放"
                   : status === "playing"
                     ? "重新播放"
-                    : "播放並開始"}
+                    : waitingForPlayers
+                      ? "等待準備"
+                      : "播放並開始"}
           </span>
         </button>
         <div>
@@ -173,6 +209,11 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
       <p className="party-audio-credit">
         Song preview provided courtesy of iTunes
       </p>
+      {blocked && (
+        <p className="party-error" role="alert">
+          瀏覽器擋下了自動播放，請按一下播放。
+        </p>
+      )}
       {error && (
         <p className="party-error" role="alert">
           {error}
@@ -182,21 +223,20 @@ export function PartyAudio({ preview, status, disabled, onStarted }) {
     </div>
   );
 }
-function Participants({ players = [], live = false }) {
-  const [page, setPage] = useState(0),
-    [small, setSmall] = useState(
-      () => window.matchMedia("(max-width: 680px)").matches,
-    );
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 680px)");
-    const update = () => {
-      setSmall(media.matches);
-      setPage(0);
-    };
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  const size = small ? 3 : 4;
+const answerLabels = {
+  correct: "猜中了",
+  gaveup: "已放棄",
+  guessing: "作答中",
+};
+function playerLabel(player, status) {
+  const ready = player.ready ? "已準備" : "尚未準備";
+  if (status === "lobby") return ready;
+  const answer = answerLabels[player.status];
+  if (status === "revealed") return answer ? `${answer} · ${ready}` : ready;
+  return answer || "等待播放";
+}
+function Participants({ players = [], status }) {
+  const live = status !== "lobby";
   const ordered = live
     ? [...players].sort(
         (a, b) =>
@@ -204,8 +244,6 @@ function Participants({ players = [], live = false }) {
           (b.status === "correct" ? b.place : Infinity),
       )
     : players;
-  const pages = Math.max(1, Math.ceil(ordered.length / size)),
-    current = Math.min(page, pages - 1);
   return (
     <div className="party-participants">
       <div className="party-list-heading">
@@ -213,62 +251,29 @@ function Participants({ players = [], live = false }) {
         <span>{players.length} 人</span>
       </div>
       {players.length ? (
-        <ol>
-          {ordered
-            .slice(current * size, current * size + size)
-            .map((player, index) => (
-              <li key={player.id}>
-                <span
-                  className={`party-place ${player.status === "correct" ? "is-correct" : ""}`}
-                >
-                  {player.status === "correct"
-                    ? player.place
-                    : current * size + index + 1}
-                </span>
-                <div>
-                  <strong>{player.nickname}</strong>
-                  <small>
-                    {live
-                      ? {
-                          correct: "猜中了",
-                          gaveup: "已放棄",
-                          guessing: "作答中",
-                          waiting: "準備中",
-                        }[player.status] || "準備中"
-                      : "已加入，等待主控播放"}
-                  </small>
-                </div>
-                <b>
-                  {live && player.status === "correct"
-                    ? `+${player.points}`
-                    : player.score?.toLocaleString() || 0}
-                </b>
-              </li>
-            ))}
+        // Focusable so keyboard users can scroll a long roster too.
+        <ol tabIndex={0} aria-label={live ? "即時搶答順序" : "參加者"}>
+          {ordered.map((player, index) => (
+            <li key={player.id}>
+              <span
+                className={`party-place ${player.status === "correct" ? "is-correct" : ""}`}
+              >
+                {player.status === "correct" ? player.place : index + 1}
+              </span>
+              <div>
+                <strong>{player.nickname}</strong>
+                <small>{playerLabel(player, status)}</small>
+              </div>
+              <b>
+                {live && player.status === "correct"
+                  ? `+${player.points}`
+                  : player.score?.toLocaleString() || 0}
+              </b>
+            </li>
+          ))}
         </ol>
       ) : (
         <p className="party-empty">掃描 QR Code，第一位挑戰者就是你。</p>
-      )}
-      {pages > 1 && (
-        <div className="party-pages">
-          <button
-            aria-label="上一頁參加者"
-            disabled={!current}
-            onClick={() => setPage(current - 1)}
-          >
-            <ArrowLeftIcon />
-          </button>
-          <span>
-            {current + 1} / {pages}
-          </span>
-          <button
-            aria-label="下一頁參加者"
-            disabled={current === pages - 1}
-            onClick={() => setPage(current + 1)}
-          >
-            <ArrowRightIcon />
-          </button>
-        </div>
       )}
     </div>
   );
@@ -306,12 +311,14 @@ export default function PartyPage() {
     [qr, setQr] = useState(""),
     [copied, setCopied] = useState(false),
     [ending, setEnding] = useState(false),
+    [inviting, setInviting] = useState(false),
     [attempt, setAttempt] = useState(0);
   const current = useRef(null),
     mounted = useRef(true),
     pending = useRef(false),
     inviteInput = useRef(null),
     endDialog = useRef(null),
+    inviteDialog = useRef(null),
     cancelEnd = useRef(null);
   current.current = room;
   function accept(next) {
@@ -322,9 +329,15 @@ export default function PartyPage() {
         current.current.revision > next.revision)
     )
       return;
-    current.current = next;
-    setRoom(next);
+    // Count down on this device's clock; phones and servers rarely agree.
+    const state = {
+      ...next,
+      forceAt: next.forceInMs == null ? null : Date.now() + next.forceInMs,
+    };
+    current.current = state;
+    setRoom(state);
   }
+  useEffect(() => releasePartyAudio, []);
   useEffect(() => {
     mounted.current = true;
     const abort = new AbortController();
@@ -388,7 +401,10 @@ export default function PartyPage() {
     return subscribeParty(code, accept, setConnected, setConnectionExpired);
   }, [code, member, room?.status === "finished", connectionAttempt]);
   useEffect(() => {
-    if (room?.status === "finished") setEnding(false);
+    if (room?.status === "finished") {
+      setEnding(false);
+      setInviting(false);
+    }
   }, [room?.status]);
   useEffect(() => {
     const dialog = endDialog.current;
@@ -397,6 +413,11 @@ export default function PartyPage() {
       cancelEnd.current?.focus();
     } else if (!ending && dialog?.open) dialog.close();
   }, [ending]);
+  useEffect(() => {
+    const dialog = inviteDialog.current;
+    if (inviting && dialog && !dialog.open) dialog.showModal();
+    else if (!inviting && dialog?.open) dialog.close();
+  }, [inviting]);
   const invite = code ? `${origin}/party/${encodeURIComponent(code)}` : "";
   useEffect(() => {
     if (!invite || !room?.isHost) return;
@@ -433,7 +454,10 @@ export default function PartyPage() {
       return true;
     } catch (err) {
       if (signal.aborted || !mounted.current) return false;
-      if (mounted.current) setError(err.message);
+      // Two people may ready up or force the start at once. Losing that race
+      // is not an error; the refreshed room already shows the result.
+      const raced = ["ready", "force"].includes(name) && err.status === 409;
+      if (mounted.current && !raced) setError(err.message);
       try {
         accept(await request(partyPath(code), { signal }));
       } catch {}
@@ -522,12 +546,41 @@ export default function PartyPage() {
         key={room.roundId}
         preview={room.preview}
         status={status}
-        disabled={busy || !connected || (status === "lobby" && !players.length)}
+        disabled={busy || !connected}
         onStarted={() =>
           current.current?.status === "playing" ? true : action("start")
         }
       />
     ) : null;
+  const readyPanel = room && ["lobby", "revealed"].includes(status) && (
+    <PartyReady
+      ready={host ? room.hostReady : !!me?.ready}
+      // After the first song the host stays ready and only players confirm.
+      showReady={!host || status === "lobby"}
+      readyCount={room.readyCount || 0}
+      total={room.playerCount}
+      forceAt={room.forceAt}
+      disabled={busy || !connected || (host && !players.length)}
+      onReady={() => {
+        if (host) unlockPartyAudio();
+        void action("ready");
+      }}
+      onForce={() => {
+        if (host) unlockPartyAudio();
+        void action("force");
+      }}
+    >
+      {status !== "lobby"
+        ? null
+        : !players.length
+          ? "等待至少一位玩家加入。"
+          : room.hostReady
+            ? "全部玩家準備好就會自動開始。"
+            : host
+              ? "人到齊了再按準備，之後開始倒數 30 秒。"
+              : "主控按下準備後，開始倒數 30 秒。"}
+    </PartyReady>
+  );
   const invitation = (
     <div className="party-invitation">
       <div className="party-qr">
@@ -538,7 +591,11 @@ export default function PartyPage() {
         )}
       </div>
       <h2>手機掃一下，一起猜。</h2>
-      <p>最多 {room?.capacity || 50} 位玩家 · 主控播放音樂</p>
+      <p>
+        {status === "lobby"
+          ? `最多 ${room?.capacity || 50} 位玩家 · 主控播放音樂`
+          : `目前 ${players.length} 位 · 最多 ${room?.capacity || 50} 位 · 加入後馬上能猜`}
+      </p>
       {origins.length > 1 && (
         <label className="party-origin">
           手機連線位址
@@ -587,6 +644,16 @@ export default function PartyPage() {
           <p>ONE ROOM. MANY EARS.</p>
           <h1 id="party-title">{title}</h1>
         </div>
+        {host && ["ready", "playing", "revealed"].includes(status) && (
+          <button
+            className="party-invite-open"
+            aria-label="顯示邀請 QR Code"
+            onClick={() => setInviting(true)}
+          >
+            <QrCodeIcon aria-hidden="true" />
+            <span>邀請</span>
+          </button>
+        )}
         {host && status !== "finished" && (
           <button className="party-end" onClick={() => setEnding(true)}>
             結束
@@ -724,6 +791,9 @@ export default function PartyPage() {
             {room.playerCount} / {room.capacity} 人 ·{" "}
             {room.settings.region === "tw" ? "華語" : "K-POP"}
           </p>
+          {["ready", "playing", "revealed"].includes(status) && (
+            <p>派對進行到第 {room.round} 首，現在加入也能一起猜。</p>
+          )}
           <label>
             你的暱稱
             <input
@@ -741,12 +811,12 @@ export default function PartyPage() {
             disabled={
               busy ||
               !nickname.trim() ||
-              status !== "lobby" ||
+              status === "finished" ||
               room.playerCount >= room.capacity
             }
           >
-            {status !== "lobby"
-              ? "派對已開始，無法加入"
+            {status === "finished"
+              ? "派對已結束，無法加入"
               : room.playerCount >= room.capacity
                 ? "派對已額滿"
                 : busy
@@ -805,23 +875,8 @@ export default function PartyPage() {
                   揭曉答案
                 </button>
               )}
-              {status === "revealed" && (
-                <button
-                  className="primary"
-                  disabled={busy || !connected}
-                  onClick={() => action("next")}
-                >
-                  下一首・準備播放 <ArrowRightIcon />
-                </button>
-              )}
-              {status === "ready" && <p>播放後才會開放手機作答。</p>}
-              {status === "lobby" && (
-                <p>
-                  {players.length
-                    ? `${players.length} 位玩家已加入，可以播放第一首。`
-                    : "等待至少一位玩家加入。"}
-                </p>
-              )}
+              {status === "ready" && <p>準備播放，聲音出來後開放手機作答。</p>}
+              {readyPanel}
             </div>
           </div>
           <div className="party-host-side">
@@ -848,7 +903,11 @@ export default function PartyPage() {
             {status === "lobby" && hostTab === "invite" ? (
               invitation
             ) : (
-              <Participants players={players} live={status !== "lobby"} />
+              <Participants
+                key={room.roundId}
+                players={players}
+                status={status}
+              />
             )}
           </div>
         </div>
@@ -867,9 +926,10 @@ export default function PartyPage() {
               <h2>
                 {status === "lobby"
                   ? "加入成功，派對等你。"
-                  : "下一首，準備好了。"}
+                  : `第 ${room.round} 首，馬上開始。`}
               </h2>
               <p>聽主控的音樂，播放後即可搶答。</p>
+              {readyPanel}
             </div>
           ) : status === "playing" ? (
             <div className="party-player-answer">
@@ -890,7 +950,8 @@ export default function PartyPage() {
                 <>
                   <h2>聽現場，猜這首。</h2>
                   <p role="status">
-                    {me?.feedback || "搜尋歌名或歌手，選取後送出；答錯可以繼續猜。"}
+                    {me?.feedback ||
+                      "搜尋歌名或歌手，選取後送出；答錯可以繼續猜。"}
                   </p>
                   <GuessInput
                     key={`${room.roundId}-${attempt}`}
@@ -932,11 +993,33 @@ export default function PartyPage() {
                   Apple Music ↗
                 </a>
               )}
-              <small>等待主控開下一首。</small>
+              {readyPanel}
             </div>
           )}
-          <Participants players={players} live={status !== "lobby"} />
+          <Participants key={room.roundId} players={players} status={status} />
         </div>
+      )}
+      {host && (
+        <dialog
+          ref={inviteDialog}
+          className="party-invite-dialog"
+          aria-label="邀請朋友加入"
+          onClose={() => setInviting(false)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setInviting(false);
+          }}
+        >
+          <div>
+            <button
+              className="party-invite-close"
+              aria-label="關閉邀請"
+              onClick={() => setInviting(false)}
+            >
+              <XIcon aria-hidden="true" />
+            </button>
+            {inviting && invitation}
+          </div>
+        </dialog>
       )}
       <dialog
         ref={endDialog}

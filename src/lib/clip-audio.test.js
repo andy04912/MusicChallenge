@@ -1,5 +1,10 @@
 import { test, expect, vi, afterEach } from "vitest";
 import { ClipAudio } from "./clip-audio.js";
+import {
+  partyAudioContext,
+  releasePartyAudio,
+  unlockPartyAudio,
+} from "./party-audio.js";
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -197,4 +202,29 @@ test("a stalled preview body times out and retries with a fresh signal", async (
   expect(await player.preload()).not.toBeNull();
   expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(false);
   player.dispose();
+});
+test("a party keeps one unlocked context across songs and closes it on leaving", async () => {
+  const { context } = setup();
+  const created = vi.fn(function () {
+    return context;
+  });
+  vi.stubGlobal("AudioContext", created);
+  unlockPartyAudio();
+  expect(context.resume).toHaveBeenCalledOnce();
+  for (let song = 0; song < 3; song++) {
+    const player = new ClipAudio(
+      "https://audio-ssl.itunes.apple.com/preview.m4a",
+      vi.fn(),
+      partyAudioContext,
+      undefined,
+      true,
+    );
+    await player.play(Infinity);
+    player.dispose();
+  }
+  expect(created).toHaveBeenCalledOnce();
+  expect(context.close).not.toHaveBeenCalled();
+  releasePartyAudio();
+  releasePartyAudio();
+  expect(context.close).toHaveBeenCalledOnce();
 });

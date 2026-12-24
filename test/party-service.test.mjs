@@ -23,6 +23,15 @@ function setup(count = 2) {
 }
 const action = (party, room, p, name, input = {}) =>
   party.mutate(room.code, p, name, { roundId: room.roundId, ...input });
+// Ready up like a real party: the host confirms the first song, everyone else
+// readies for each song, and the host's audio then opens guessing.
+function begin(party, room, host, members) {
+  if (room.status === "lobby") action(party, room, host, "ready");
+  for (const member of members) action(party, room, member, "ready");
+  const next = party.get(room.code, host);
+  assert.equal(next.status, "ready");
+  return action(party, next, host, "start");
+}
 const answer = (room) =>
   songs.find((song) => song.preview === room.preview.preview).title;
 
@@ -47,7 +56,7 @@ test("party roles hide host audio and reject stale actions, wrong guesses retry 
   assert.throws(() => game.mutate(room.code, a, "play", { revision: 2 }), {
     status: 404,
   });
-  room = action(party, room, host, "start");
+  room = begin(party, room, host, [a, b]);
   assert.equal(room.status, "playing");
   assert.throws(
     () =>
@@ -57,9 +66,6 @@ test("party roles hide host audio and reject stale actions, wrong guesses retry 
       }),
     { status: 403 },
   );
-  assert.throws(() => party.join(room.code, { id: "late", nickname: "Late" }), {
-    status: 409,
-  });
   assert.equal(party.join(room.code, a).me.status, "guessing");
   assert.throws(
     () =>
@@ -122,7 +128,7 @@ test("50-player capacity excludes host; correct arrival order and floor-point ra
   assert.throws(() => party.join(room.code, players[50]), { status: 409 });
   const before = party.get(room.code, players[0]);
   assert.equal(party.join(room.code, players[0]).revision, before.revision);
-  room = action(party, room, host, "start");
+  room = begin(party, room, host, players.slice(0, 50));
   const order = players.slice(0, 50).reverse();
   for (const player of order)
     action(party, room, player, "guess", {
@@ -163,16 +169,15 @@ test("party decks do not repeat before exhaustion, host finish freezes points an
   party.join(room.code, b);
   const heard = [];
   for (let i = 0; i < 5; i++) {
+    room = begin(party, room, host, [a, b]);
     heard.push(room.preview.preview);
-    room = action(party, room, host, "start");
     action(party, room, a, "guess", {
       songId: songs.find((s) => s.title === answer(room)).id,
       answer: answer(room),
     });
     if (i < 4) {
       room = action(party, room, host, "reveal");
-      room = action(party, room, host, "next");
-      assert.equal(room.status, "ready");
+      assert.equal(room.status, "revealed");
     } else room = action(party, room, host, "finish");
   }
   assert.equal(new Set(heard.slice(0, 4)).size, 4);
@@ -303,7 +308,7 @@ test("party rejects unselected and unpublished songs without changing score or b
   } = setup(1);
   let room = party.create(host, {});
   party.join(room.code, a);
-  room = action(party, room, host, "start");
+  room = begin(party, room, host, [a]);
   const before = party.get(room.code, a),
     events = [];
   const stop = party.subscribe(room.code, a, (e) => events.push(e));
@@ -318,5 +323,91 @@ test("party rejects unselected and unpublished songs without changing score or b
   }
   stop();
   game.close();
+  db.close();
+});
+
+test("late players join any unfinished round, answer immediately and only count rounds they were in", () => {
+  const {
+    db,
+    party,
+    host,
+    players: [a, during, after, tooLate],
+  } = setup(4);
+  let room = party.create(host, {});
+  party.join(room.code, a);
+  room = begin(party, room, host, [a]);
+  const events = [];
+  const stop = party.subscribe(room.code, host, (x) => events.push(x));
+  const joined = party.join(room.code, during);
+  assert.equal(joined.status, "playing");
+  assert.equal(joined.me.status, "guessing");
+  assert.equal(joined.preview, null);
+  assert.equal(joined.answer, null);
+  assert.equal(events.at(-1).playerCount, 2);
+  stop();
+  const song = songs.find((s) => s.title === answer(room));
+  action(party, room, a, "guess", { songId: song.id, answer: song.title });
+  // The latecomer is still guessing, so the round stays open and ranks second.
+  assert.equal(party.get(room.code, host).status, "playing");
+  const second = action(party, room, during, "guess", {
+    songId: song.id,
+    answer: song.title,
+  });
+  assert.equal(second.me.place, 2);
+  assert.equal(second.me.points, 900);
+  assert.equal(second.status, "revealed");
+  const between = party.join(room.code, after);
+  assert.equal(between.me.status, "waiting");
+  assert.equal(between.me.played, 0);
+  room = begin(party, party.get(room.code, host), host, [a, during, after]);
+  room = action(party, room, host, "finish");
+  assert.deepEqual(
+    Object.fromEntries(room.players.map((p) => [p.id, p.played])),
+    { [a.id]: 2, [during.id]: 2, [after.id]: 1 },
+  );
+  assert.throws(() => party.join(room.code, tooLate), { status: 409 });
+  db.close();
+});
+
+test("a song starts only when the host and every player are ready", () => {
+  const {
+    db,
+    party,
+    host,
+    players: [a, b],
+  } = setup();
+  let room = party.create(host, {});
+  assert.throws(() => action(party, room, host, "ready"), { status: 409 });
+  party.join(room.code, a);
+  // One early player must not start the party before the host confirms.
+  const early = action(party, room, a, "ready");
+  assert.equal(early.status, "lobby");
+  assert.equal(early.me.ready, true);
+  assert.equal(early.hostReady, false);
+  assert.equal(early.forceInMs, null);
+  party.join(room.code, b);
+  room = action(party, room, host, "ready");
+  assert.equal(room.status, "lobby");
+  assert.equal(room.readyCount, 1);
+  assert.ok(room.forceInMs > 29_000 && room.forceInMs <= 30_000);
+  assert.throws(() => action(party, room, host, "start"), { status: 409 });
+  const launched = action(party, room, b, "ready");
+  assert.equal(launched.status, "ready");
+  assert.equal(launched.round, 1);
+  assert.equal(launched.readyCount, 0);
+  assert.throws(() => action(party, room, a, "start"), { status: 403 });
+  room = action(party, room, host, "start");
+  assert.throws(() => action(party, room, a, "ready"), { status: 409 });
+  assert.throws(() => action(party, room, a, "force"), { status: 409 });
+  const first = room.roundId;
+  action(party, room, host, "reveal");
+  // Later songs need no host confirmation and advance by themselves.
+  action(party, room, a, "ready");
+  const next = action(party, room, b, "ready");
+  assert.equal(next.status, "ready");
+  assert.equal(next.round, 2);
+  assert.notEqual(next.roundId, first);
+  assert.equal(next.answer, null);
+  assert.throws(() => action(party, room, a, "force"), { status: 409 });
   db.close();
 });

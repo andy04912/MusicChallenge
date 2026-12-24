@@ -10,11 +10,13 @@ export class ClipAudio {
         window.OfflineAudioContext || window.webkitOfflineAudioContext;
       return OfflineContext ? new OfflineContext(2, 1, 44100) : null;
     },
+    sharedContext = false,
   ) {
     this.url = url;
     this.onState = onState;
     this.contextFactory = contextFactory;
     this.decoderFactory = decoderFactory;
+    this.sharedContext = sharedContext;
     this.token = 0;
     this.controller = new AbortController();
     this.source = null;
@@ -145,7 +147,7 @@ export class ClipAudio {
     this.controller.abort();
     if (this.context) {
       this.context.onstatechange = null;
-      void this.context.close().catch(() => {});
+      if (!this.sharedContext) void this.context.close().catch(() => {});
     }
     this.buffer = null;
     this.bytes = null;

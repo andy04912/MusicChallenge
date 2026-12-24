@@ -15,6 +15,9 @@ const shuffle = (input) => {
 };
 const newRoundId = () => randomBytes(15).toString("base64url");
 export const ROOM_TIMEOUTS = { idleMs: 10 * 60_000, offlineMs: 2 * 60_000 };
+// Everyone readies up before a song. After forceMs any ready person may start;
+// players offline for awayMs no longer hold up the rest of the party.
+export const READY_RULES = { forceMs: 30_000, awayMs: 20_000 };
 // Presence is process-local. After a restart allow two minutes to reconnect,
 // while the persisted activity timestamp still enforces the idle deadline.
 export function roomTimeouts(listeners, now, policy = ROOM_TIMEOUTS) {
@@ -28,6 +31,10 @@ export function roomTimeouts(listeners, now, policy = ROOM_TIMEOUTS) {
     disconnected(id, player) {
       if (!listeners.get(id)?.get(player)?.size)
         missing.set(key(id, player), now());
+    },
+    offlineFor(id, player) {
+      const since = missing.get(key(id, player));
+      return since === undefined ? 0 : now() - since;
     },
     track(s) {
       for (const id of s.kind === "party"
@@ -152,6 +159,46 @@ export function createPartyService({
         a.orderTotal - b.orderTotal ||
         a.joinOrder - b.joinOrder,
     );
+  // Between songs the host is always ready; only the first song needs the host
+  // to confirm that people have arrived.
+  const gathering = (s) => ["lobby", "revealed"].includes(s.status);
+  const hostReady = (s) => s.status !== "lobby" || !!s.hostReady;
+  const forceInMs = (s) =>
+    gathering(s) && hostReady(s)
+      ? Math.max(0, READY_RULES.forceMs - (now() - (s.readySince ?? 0)))
+      : null;
+  const everyoneReady = (s) =>
+    gathering(s) &&
+    hostReady(s) &&
+    s.members.some((m) => m.ready) &&
+    s.members.every(
+      (m) => m.ready || deadlines.offlineFor(s.id, m.id) >= READY_RULES.awayMs,
+    );
+  function advance(s) {
+    const previous = s.deck[s.cursor];
+    s.round++;
+    s.cursor++;
+    if (s.cursor >= s.deck.length) {
+      s.deck = shuffle(s.pool);
+      if (s.deck.length > 1 && s.deck[0].id === previous.id)
+        [s.deck[0], s.deck[1]] = [s.deck[1], s.deck[0]];
+      s.cursor = 0;
+    }
+    s.roundId = newRoundId();
+    s.correctCount = 0;
+  }
+  // "ready" means the song is chosen and waits only for the host's audio.
+  function launch(s) {
+    if (s.status === "revealed") advance(s);
+    s.status = "ready";
+    for (const m of s.members) {
+      m.status = "waiting";
+      m.ready = false;
+      m.place = null;
+      m.points = 0;
+      m.feedback = "";
+    }
+  }
   const playerViews = new WeakMap();
   function view(s, p) {
     const isHost = s.host.id === p.id,
@@ -165,6 +212,7 @@ export function createPartyService({
           id: m.id,
           nickname: m.nickname,
           status: m.status,
+          ready: !!m.ready,
           score: m.score,
           correct: m.correct,
           played: m.played,
@@ -192,6 +240,9 @@ export function createPartyService({
       capacity: 50,
       playerCount: s.members.length,
       hostConnected: !!listeners.get(s.id)?.get(s.host.id)?.size,
+      hostReady: hostReady(s),
+      readyCount: s.members.filter((m) => m.ready).length,
+      forceInMs: forceInMs(s),
       totalRounds: s.status === "finished" ? s.completedRounds : null,
       completedRounds: s.completedRounds,
       preview:
@@ -295,13 +346,15 @@ export function createPartyService({
       return view(original, p);
     const state = transaction(id, () => {
       const s = read(id);
-      if (s.status !== "lobby") throw fail(409, "派對已開始，無法再加入。");
+      if (s.status === "finished") throw fail(409, "派對已結束，無法加入。");
       if (s.members.length >= 50) throw fail(409, "派對已滿，最多 50 位玩家。");
       s.members.push({
         id: p.id,
         nickname: p.nickname,
         joinOrder: s.members.length,
-        status: "waiting",
+        // Latecomers may answer the current song; earlier answers rank first.
+        status: s.status === "playing" ? "guessing" : "waiting",
+        ready: false,
         score: 0,
         correct: 0,
         played: 0,
@@ -319,6 +372,7 @@ export function createPartyService({
     if (s.settledRound === s.round) return;
     for (const m of s.members) {
       if (m.status !== "correct") m.status = "gaveup";
+      m.ready = false;
       m.played++;
       m.feedback = "";
       s.history.push({
@@ -332,6 +386,7 @@ export function createPartyService({
     s.completedRounds++;
     s.settledRound = s.round;
     s.status = "revealed";
+    s.readySince = now();
   }
   function mutate(id, p, action, input = {}) {
     expire(id);
@@ -345,11 +400,28 @@ export function createPartyService({
           throw fail(409, "題目已更新，請重新讀取。");
         if (s.status === "finished") throw fail(409, "派對已結束。");
         const m = member(s, p);
-        if (["start", "reveal", "next", "finish"].includes(action)) host(s, p);
-        if (action === "start") {
-          if (!["lobby", "ready"].includes(s.status))
-            throw fail(409, "這一題已開始。");
+        if (["start", "reveal", "finish"].includes(action)) host(s, p);
+        if (action === "ready") {
+          if (!gathering(s)) throw fail(409, "這一題已經開始。");
+          if (m) m.ready = true;
+          else {
+            if (!s.members.length) throw fail(409, "至少需要一位玩家加入。");
+            if (!hostReady(s)) {
+              s.hostReady = true;
+              s.readySince = now();
+            }
+          }
+          if (everyoneReady(s)) launch(s);
+        } else if (action === "force") {
+          if (!gathering(s)) throw fail(409, "這一題已經開始。");
+          if (m && !m.ready) throw fail(403, "請先按準備，再強制開始。");
+          if (!hostReady(s)) throw fail(409, "主控準備後才會開始倒數。");
           if (!s.members.length) throw fail(409, "至少需要一位玩家加入。");
+          if (forceInMs(s) > 0) throw fail(409, "倒數結束後才能強制開始。");
+          launch(s);
+        } else if (action === "start") {
+          if (gathering(s)) throw fail(409, "還有玩家沒準備好。");
+          if (s.status !== "ready") throw fail(409, "這一題已開始。");
           s.status = "playing";
           s.startedAt = now();
           for (const m of s.members) {
@@ -395,26 +467,6 @@ export function createPartyService({
         } else if (action === "reveal") {
           if (s.status !== "playing") throw fail(409, "請先開始播放這一題。");
           settle(s);
-        } else if (action === "next") {
-          if (s.status !== "revealed") throw fail(409, "請先揭曉這一題。");
-          const previous = s.deck[s.cursor];
-          s.round++;
-          s.cursor++;
-          if (s.cursor >= s.deck.length) {
-            s.deck = shuffle(s.pool);
-            if (s.deck.length > 1 && s.deck[0].id === previous.id)
-              [s.deck[0], s.deck[1]] = [s.deck[1], s.deck[0]];
-            s.cursor = 0;
-          }
-          s.roundId = newRoundId();
-          s.correctCount = 0;
-          s.status = "ready";
-          for (const m of s.members) {
-            m.status = "waiting";
-            m.place = null;
-            m.points = 0;
-            m.feedback = "";
-          }
         } else if (action === "finish") {
           if (s.status === "playing") settle(s);
           s.status = "finished";
@@ -525,7 +577,17 @@ export function createPartyService({
     });
   }
   function sweep() {
-    for (const { id } of activeStates.all()) expire(id);
+    for (const { id } of activeStates.all()) {
+      expire(id);
+      // Someone who closed the page may have been the last one not ready.
+      if (everyoneReady(read(id)))
+        transaction(id, () => {
+          const s = read(id);
+          launch(s);
+          s.revision++;
+          return s;
+        });
+    }
   }
   return {
     create,

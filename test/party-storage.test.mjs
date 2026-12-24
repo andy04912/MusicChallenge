@@ -29,6 +29,7 @@ test("large party catalog is stored once, legacy rooms migrate atomically and su
       roundId: room.roundId,
       ...extra,
     });
+  for (const player of [host, a, b]) mutate(player, "ready");
   room = mutate(host, "start");
   const target = songs.find((s) => s.preview === room.preview.preview);
   const stored = () =>

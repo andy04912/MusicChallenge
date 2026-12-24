@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { installedMode } from "./pwa.js";
 
-// Read the device, not the viewport: an open keyboard can make a portrait
-// viewport wider than it is tall, and that must never count as rotating.
+// The notice covers everything, so both signals must agree. An open keyboard can
+// make a portrait viewport wider than tall, and some devices misreport their
+// orientation while the page is clearly portrait.
 export function isPhone(win = window) {
   return (
     !!win.matchMedia?.("(pointer: coarse)").matches &&
@@ -10,7 +11,7 @@ export function isPhone(win = window) {
   );
 }
 export function isLandscapePhone(win = window) {
-  if (!isPhone(win)) return false;
+  if (!isPhone(win) || win.innerWidth <= win.innerHeight) return false;
   const type = win.screen.orientation?.type;
   return type
     ? type.startsWith("landscape")
