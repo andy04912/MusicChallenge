@@ -3,6 +3,7 @@ import { Link, Outlet, useLocation } from "react-router";
 import BrandMark from "./BrandMark.jsx";
 import HowToPlay from "./HowToPlay.jsx";
 import InstallApp from "./InstallApp.jsx";
+import RotateNotice from "./RotateNotice.jsx";
 import { setPWAActivity } from "../lib/pwa.js";
 import useMobileViewport from "../lib/useMobileViewport.js";
 import {
@@ -169,6 +170,7 @@ export default function AppShell() {
         </a>
       </footer>
       <HowToPlay dialog={dialog} step={helpStep} setStep={setHelpStep} />
+      <RotateNotice enabled={!admin} />
     </div>
   );
 }

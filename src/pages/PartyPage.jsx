@@ -375,7 +375,9 @@ export default function PartyPage() {
     };
   }, [code, connectionAttempt]);
   const member = !!(room?.isHost || room?.me),
-    active = member && room?.status === "playing";
+    // Stay in focused play mode between songs; toggling the app chrome on every
+    // play and reveal made the whole page jump.
+    active = member && ["ready", "playing", "revealed"].includes(room?.status);
   useEffect(() => {
     setGameActive?.(active);
     return () => setGameActive?.(false);
