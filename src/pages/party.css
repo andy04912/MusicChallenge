@@ -736,7 +736,7 @@
     font-size: 22px;
   }
   .party-await {
-    flex: 0;
+    flex: none;
     padding: 14px 0;
   }
   .party-await > svg {
