@@ -1216,3 +1216,36 @@ html[data-theme="dark"] .player-shell {
     animation: guess-search-fade 180ms ease-out both !important;
   }
 }
+/* Short desktop windows cannot stack the record, controls and suggestions.
+   Put answers beside the player so suggestions never cover playback. */
+@media (min-width: 768px) and (min-height: 501px) and (max-height: 700px) {
+  .player-shell .solo-game-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    max-width: 900px;
+    gap: 36px;
+  }
+  .player-shell .solo-game-body > .solo-question {
+    grid-column: 2;
+  }
+  .player-shell .solo-game.solo-screen .listen-panel .turntable {
+    width: min(
+      100%,
+      max(
+        96px,
+        calc(100cqh - 190px - var(--compact-wrong-guesses-height, 0px))
+      ),
+      320px
+    );
+  }
+  .player-shell .solo-game.is-revealed .listen-panel .turntable {
+    width: min(
+      100%,
+      max(
+        96px,
+        calc(100cqh - 270px - var(--compact-wrong-guesses-height, 0px))
+      ),
+      300px
+    );
+  }
+}
