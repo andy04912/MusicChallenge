@@ -78,6 +78,9 @@ const base = {
   isHost: true,
   host: { id: "host", nickname: "Host" },
   hostConnected: true,
+  hostReady: false,
+  readyCount: 0,
+  forceInMs: null,
   capacity: 50,
   playerCount: 2,
   me: null,
@@ -146,11 +149,31 @@ beforeEach(() => {
           },
         ];
       else if (url === "/api/parties") data = snapshot;
-      else if (url.endsWith("/start")) {
+      else if (url.endsWith("/ready") || url.endsWith("/force")) {
+        // The last person to ready up launches the song on the real server.
+        snapshot = {
+          ...snapshot,
+          revision: snapshot.revision + 1,
+          status: "ready",
+          hostReady: true,
+          ...(snapshot.status === "revealed"
+            ? {
+                round: 2,
+                roundId: "round-two",
+                preview: snapshot.preview && {
+                  ...snapshot.preview,
+                  id: "round-two",
+                },
+                answer: null,
+              }
+            : {}),
+        };
+        data = snapshot;
+      } else if (url.endsWith("/start")) {
         audio.order.push("start");
         snapshot = {
           ...snapshot,
-          revision: 2,
+          revision: snapshot.revision + 1,
           status: "playing",
           players: snapshot.players.map((player) => ({
             ...player,
@@ -175,8 +198,10 @@ beforeEach(() => {
       } else if (url.endsWith("/reveal")) {
         snapshot = {
           ...snapshot,
-          revision: 3,
+          revision: snapshot.revision + 1,
           status: "revealed",
+          hostReady: true,
+          forceInMs: 30_000,
           answer: {
             title: "One Song",
             artist: "Singer",
@@ -184,21 +209,10 @@ beforeEach(() => {
           },
         };
         data = snapshot;
-      } else if (url.endsWith("/next")) {
-        snapshot = {
-          ...snapshot,
-          revision: 4,
-          status: "ready",
-          round: 2,
-          roundId: "round-two",
-          preview: { ...snapshot.preview, id: "round-two" },
-          answer: null,
-        };
-        data = snapshot;
       } else if (url.endsWith("/finish")) {
         snapshot = {
           ...snapshot,
-          revision: 20,
+          revision: 90,
           status: "finished",
           preview: null,
         };
@@ -221,23 +235,43 @@ function open(path = "/party/Party_Code12") {
     </MemoryRouter>,
   );
 }
-test("host preloads full audio, sound starts before guessing opens, and lobby transition keeps the same engine", async () => {
+const playSong = () => audio.engines.at(-1).play;
+test("the song plays by itself once everyone is ready, and sound starts before guessing opens", async () => {
   const user = userEvent.setup();
   open();
-  const play = await screen.findByRole("button", { name: "播放並開始作答" });
-  await waitFor(() => expect(play).toBeEnabled());
+  const ready = await screen.findByRole("button", { name: "準備" });
+  await waitFor(() => expect(ready).toBeEnabled());
+  await screen.findByText(/47.6 秒/);
   expect(audio.engines).toHaveLength(1);
-  expect(audio.engines[0].play).not.toHaveBeenCalled();
-  await user.click(play);
+  expect(playSong()).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "播放並開始作答" })).toBeDisabled();
+  await user.click(ready);
   await screen.findByRole("button", { name: "揭曉答案" });
   expect(audio.order).toEqual(["audio", "start"]);
-  expect(audio.engines[0].play).toHaveBeenCalledWith(Infinity);
+  expect(playSong()).toHaveBeenCalledTimes(1);
+  expect(playSong()).toHaveBeenCalledWith(Infinity);
+  // Moving from the lobby into the first song keeps the prepared engine.
   expect(audio.engines).toHaveLength(1);
   expect(audio.engines[0].dispose).not.toHaveBeenCalled();
   expect(calls.find((call) => call.url.endsWith("/start"))?.body).toEqual({
     roundId: "round-one",
   });
-  expect(screen.getByText(/47.6 秒/)).toBeInTheDocument();
+});
+test("a browser that blocks autoplay asks the host to press play instead of getting stuck", async () => {
+  const user = userEvent.setup();
+  open();
+  const ready = await screen.findByRole("button", { name: "準備" });
+  await waitFor(() => expect(ready).toBeEnabled());
+  await screen.findByText(/47.6 秒/);
+  playSong().mockImplementationOnce(() => new Promise(() => {}));
+  await user.click(ready);
+  expect(
+    await screen.findByText(/擋下了自動播放/, {}, { timeout: 4000 }),
+  ).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith("/start"))).toBe(false);
+  await user.click(screen.getByRole("button", { name: "播放並開始作答" }));
+  await screen.findByRole("button", { name: "揭曉答案" });
+  expect(screen.queryByText(/擋下了自動播放/)).not.toBeInTheDocument();
 });
 test("start API failure stops audio and keeps players from being silently started", async () => {
   const original = fetch;
@@ -255,9 +289,9 @@ test("start API failure stops audio and keeps players from being silently starte
   );
   const user = userEvent.setup();
   open();
-  const play = await screen.findByRole("button", { name: "播放並開始作答" });
-  await waitFor(() => expect(play).toBeEnabled());
-  await user.click(play);
+  const ready = await screen.findByRole("button", { name: "準備" });
+  await waitFor(() => expect(ready).toBeEnabled());
+  await user.click(ready);
   await screen.findByText(/尚未開放作答/);
   expect(audio.engines[0].pause).toHaveBeenCalled();
   expect(
@@ -294,22 +328,150 @@ test("participants never create audio and can retry wrong answers then explicitl
   await screen.findByRole("heading", { name: "已放棄這題" });
   expect(audio.engines).toHaveLength(0);
 });
-test("host next round only prepares audio; it never auto starts", async () => {
+const guest = (extra = {}) => ({
+  isHost: false,
+  me: { ...players[0] },
+  preview: null,
+  ...extra,
+});
+test("after a reveal the host waits without a button of its own and the next song starts by itself", async () => {
   snapshot = {
     ...snapshot,
     status: "revealed",
+    hostReady: true,
+    readyCount: 1,
+    forceInMs: 30_000,
     answer: { title: "One Song", artist: "Singer" },
   };
+  open();
+  await screen.findByText("1 / 2 位玩家已準備");
+  expect(screen.queryByRole("button", { name: "準備" })).toBeNull();
+  expect(screen.getByRole("button", { name: /強制開始/ })).toBeDisabled();
+  await waitFor(() => expect(source).toBeTruthy());
+  // The last player readies up on another device.
+  snapshot = {
+    ...snapshot,
+    revision: 5,
+    status: "ready",
+    round: 2,
+    roundId: "round-two",
+    preview: { ...snapshot.preview, id: "round-two" },
+    answer: null,
+  };
+  source.emit(snapshot);
+  await screen.findByRole("button", { name: "揭曉答案" });
+  expect(audio.engines).toHaveLength(2);
+  expect(audio.engines[0].play).not.toHaveBeenCalled();
+  expect(playSong()).toHaveBeenCalledTimes(1);
+  expect(calls.find((call) => call.url.endsWith("/start"))?.body).toEqual({
+    roundId: "round-two",
+  });
+});
+test("a player readies up, then may force the start only when the countdown ends", async () => {
+  snapshot = {
+    ...snapshot,
+    ...guest(),
+    hostReady: true,
+    forceInMs: 30_000,
+  };
+  const page = open();
+  const ready = await screen.findByRole("button", { name: "準備" });
+  expect(ready).toBeEnabled();
+  expect(
+    screen.getByRole("button", { name: /強制開始（(30|29) 秒）/ }),
+  ).toBeDisabled();
+  page.unmount();
+  // Time is up, but only someone who is ready may press it.
+  snapshot = { ...snapshot, forceInMs: 0 };
+  open();
+  expect(
+    await screen.findByRole("button", { name: "強制開始" }),
+  ).toBeDisabled();
+  await waitFor(() => expect(source).toBeTruthy());
+  source.emit({
+    ...snapshot,
+    revision: 2,
+    readyCount: 1,
+    forceInMs: 300,
+    me: { ...players[0], ready: true },
+  });
+  expect(await screen.findByRole("button", { name: "已準備" })).toBeDisabled();
+  const force = screen.getByRole("button", { name: /強制開始/ });
+  expect(force).toBeDisabled();
+  await waitFor(() => expect(force).toBeEnabled(), { timeout: 2000 });
+  await userEvent.click(force);
+  await screen.findByText("第 1 首，馬上開始。");
+  expect(calls.filter((call) => call.url.endsWith("/force"))).toHaveLength(1);
+});
+test("losing the race to force the start refreshes quietly", async () => {
+  snapshot = {
+    ...snapshot,
+    ...guest({ me: { ...players[0], ready: true } }),
+    hostReady: true,
+    readyCount: 1,
+    forceInMs: 0,
+  };
+  const original = fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url, options) => {
+      if (!url.endsWith("/force")) return original(url, options);
+      snapshot = { ...snapshot, revision: 9, status: "ready" };
+      return Promise.resolve(
+        new Response(JSON.stringify({ error: "題目已更新，請重新讀取。" }), {
+          status: 409,
+        }),
+      );
+    }),
+  );
+  open();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "強制開始" }),
+  );
+  await screen.findByText("第 1 首，馬上開始。");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+test("the host can reopen the invite during a song without stopping the music", async () => {
+  snapshot = { ...snapshot, status: "playing", hostReady: true };
   const user = userEvent.setup();
   open();
   await user.click(
-    await screen.findByRole("button", { name: /下一首・準備播放/ }),
+    await screen.findByRole("button", { name: "顯示邀請 QR Code" }),
   );
-  await screen.findByText("播放後才會開放手機作答。");
-  expect(calls.some((call) => call.url.endsWith("/start"))).toBe(false);
+  const dialog = screen.getByRole("dialog", { name: "邀請朋友加入" });
   expect(
-    audio.engines.every((engine) => engine.play.mock.calls.length === 0),
-  ).toBe(true);
+    await within(dialog).findByRole("img", { name: "掃描加入這場派對" }),
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("textbox", { name: "派對邀請連結" }).value,
+  ).toContain("/party/Party_Code12");
+  await user.click(within(dialog).getByRole("button", { name: "關閉邀請" }));
+  expect(screen.queryByRole("dialog", { name: "邀請朋友加入" })).toBeNull();
+  expect(audio.engines).toHaveLength(1);
+  expect(audio.engines[0].pause).not.toHaveBeenCalled();
+});
+test("the whole roster is one scrollable list with correct answers first", async () => {
+  snapshot = {
+    ...snapshot,
+    status: "playing",
+    playerCount: 12,
+    players: Array.from({ length: 12 }, (_, i) => ({
+      ...players[0],
+      id: `p${i}`,
+      nickname: `玩家 ${i}`,
+      status: i === 11 ? "correct" : "guessing",
+      place: i === 11 ? 1 : null,
+      points: i === 11 ? 1000 : 0,
+    })),
+  };
+  open();
+  const list = await screen.findByRole("list", { name: "即時搶答順序" });
+  const rows = within(list).getAllByRole("listitem");
+  expect(rows).toHaveLength(12);
+  expect(rows[0]).toHaveTextContent("玩家 11");
+  expect(rows[0]).toHaveTextContent("+1000");
+  expect(list).toHaveAttribute("tabindex", "0");
+  expect(screen.queryByRole("button", { name: /頁參加者/ })).toBeNull();
 });
 test("focused play mode lasts from the first song to the podium without toggling between songs", async () => {
   const setGameActive = vi.fn();
@@ -323,18 +485,24 @@ test("focused play mode lasts from the first song to the podium without toggling
       </Routes>
     </MemoryRouter>,
   );
-  const play = await screen.findByRole("button", { name: "播放並開始作答" });
-  await waitFor(() => expect(play).toBeEnabled());
+  const ready = await screen.findByRole("button", { name: "準備" });
+  await waitFor(() => expect(ready).toBeEnabled());
   expect(setGameActive).not.toHaveBeenCalledWith(true);
-  await user.click(play);
+  await user.click(ready);
   const reveal = await screen.findByRole("button", { name: "揭曉答案" });
   expect(setGameActive).toHaveBeenLastCalledWith(true);
   setGameActive.mockClear();
   await user.click(reveal);
-  await user.click(
-    await screen.findByRole("button", { name: /下一首・準備播放/ }),
-  );
-  await screen.findByText("播放後才會開放手機作答。");
+  await screen.findByRole("heading", { name: "One Song" });
+  source.emit({
+    ...snapshot,
+    revision: 40,
+    status: "ready",
+    round: 2,
+    roundId: "round-two",
+    answer: null,
+  });
+  await screen.findByRole("heading", { name: /第 2 首/ });
   expect(setGameActive).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "結束" }));
   await user.click(screen.getByRole("button", { name: "結束並頒獎" }));
@@ -397,7 +565,7 @@ test("host absence preserves participant progress; stale events never replace a 
   source.emit({ ...snapshot, revision: 2, status: "playing" });
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
 });
-test("new players cannot join a full lobby or a running party", async () => {
+test("new players can join a running party but not a full or finished one", async () => {
   snapshot = {
     ...snapshot,
     isHost: false,
@@ -410,10 +578,16 @@ test("new players cannot join a full lobby or a running party", async () => {
     await screen.findByRole("button", { name: "派對已額滿" }),
   ).toBeDisabled();
   page.unmount();
-  snapshot = { ...snapshot, status: "playing", playerCount: 2 };
-  open();
+  snapshot = { ...snapshot, status: "finished", playerCount: 2 };
+  const ended = open();
   expect(
-    await screen.findByRole("button", { name: "派對已開始，無法加入" }),
+    await screen.findByRole("button", { name: "派對已結束，無法加入" }),
   ).toBeDisabled();
+  ended.unmount();
+  snapshot = { ...snapshot, status: "playing", round: 3 };
+  open();
+  await screen.findByText("派對進行到第 3 首，現在加入也能一起猜。");
+  await userEvent.click(screen.getByRole("button", { name: "加入搶答" }));
+  expect(await screen.findByRole("combobox")).toBeInTheDocument();
   expect(audio.engines).toHaveLength(0);
 });

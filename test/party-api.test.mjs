@@ -142,6 +142,13 @@ test(
       ).status,
       403,
     );
+    const ready = (p) =>
+      request(`/api/parties/${room.code}/ready`, p.cookie, "POST", {
+        roundId: room.roundId,
+      });
+    assert.equal((await ready(host)).status, 200);
+    const everyone = await Promise.all(players.slice(0, 50).map(ready));
+    assert.ok(everyone.every((r) => r.status === 200));
     room = await (
       await request(`/api/parties/${room.code}/start`, host.cookie, "POST", {
         roundId: room.roundId,

@@ -200,6 +200,14 @@ async function action(room, op, cookie = room.host, extra = {}) {
   room.roundId = r.data.roundId;
   return r.data;
 }
+// Every player readies up; the last one selects the song and the host opens it.
+async function startSong(room) {
+  await pool(room.players, 5, (cookie) => action(room, "ready", cookie));
+  // Concurrent responses may arrive out of order, so read the new round once.
+  const { data } = await req(`/api/parties/${room.code}`, room.host);
+  room.roundId = data.roundId;
+  await broadcast(room, "start");
+}
 async function broadcast(room, op, cookie = room.host) {
   const t = performance.now(),
     data = await action(room, op, cookie);
@@ -251,7 +259,8 @@ async function createRoom(index) {
     room.players.push(cookie);
     await openStream(room, cookie);
   });
-  await action(room, "start");
+  await action(room, "ready");
+  await startSong(room);
   await log("room-ready", {
     rooms: rooms.length,
     connections: streams.filter((s) => s.active).length,
@@ -395,8 +404,7 @@ try {
           broadcast(room, "giveup", cookie),
         );
         await broadcast(room, "reveal");
-        await broadcast(room, "next");
-        await broadcast(room, "start");
+        await startSong(room);
       });
       const fanoutSeconds = (performance.now() - fanoutStart) / 1000,
         cpuUsed = process.cpuUsage(fanoutCPU);

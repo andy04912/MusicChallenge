@@ -1,0 +1,46 @@
+.party-gather {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  flex: none;
+}
+.party-gather button {
+  width: 100%;
+}
+.party-gather .primary.is-ready {
+  background: var(--soft-accent);
+  color: var(--pink);
+  opacity: 1;
+}
+.party-force {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--pink);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pink);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.party-force:disabled {
+  border-color: var(--line);
+  color: var(--muted);
+  font-weight: 400;
+}
+.party-gather .party-gather-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--muted);
+}
+/* Short screens keep both actions on one row so the roster stays visible. */
+@media (max-height: 700px) {
+  .party-gather:has(.primary) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .party-gather:has(.primary) .party-gather-note {
+    grid-column: 1 / -1;
+  }
+}

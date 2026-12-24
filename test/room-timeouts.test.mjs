@@ -138,6 +138,7 @@ test("a departed party host expires even while players keep submitting; earned p
   party.subscribe(room.code, c, () => {});
   const act = (p, name, extra = {}) =>
     party.mutate(room.code, p, name, { roundId: room.roundId, ...extra });
+  for (const p of [a, b, c]) act(p, "ready");
   act(a, "start");
   act(b, "guess", { answer: "Song", songId: 1 });
   stopHost();
@@ -273,4 +274,67 @@ test("SSE cancellation releases presence, subsequent room requests work and term
     });
     assert.equal(retry.status, 204);
   }
+});
+
+test("any ready person may force the start, but only after 30 seconds on the server clock", (t) => {
+  const f = fixture(t),
+    { a: host, b } = f,
+    party = f.service.party,
+    c = f.service.player().player;
+  let room = party.create(host);
+  party.join(room.code, b);
+  party.join(room.code, c);
+  party.subscribe(room.code, host, () => {});
+  const act = (p, name) => {
+    const next = party.mutate(room.code, p, name, { roundId: room.roundId });
+    room = party.get(room.code, host);
+    return next;
+  };
+  act(b, "ready");
+  f.advance(60_000);
+  // Waiting for people to arrive does not run the countdown.
+  assert.throws(() => act(b, "force"), { status: 409 });
+  assert.equal(act(host, "ready").forceInMs, 30_000);
+  f.advance(29_999);
+  assert.throws(() => act(b, "force"), { status: 409 });
+  f.advance(1);
+  assert.throws(() => act(c, "force"), { status: 403 });
+  assert.equal(act(b, "force").status, "ready");
+  act(host, "start");
+  assert.equal(party.get(room.code, c).me.status, "guessing");
+  act(host, "reveal");
+  assert.equal(room.forceInMs, 30_000);
+  f.advance(30_000);
+  assert.equal(room.round, 1);
+  assert.equal(act(host, "force").round, 2);
+});
+
+test("a player who left the page stops holding up the next song after 20 seconds", (t) => {
+  const f = fixture(t),
+    { a: host, b } = f,
+    party = f.service.party,
+    c = f.service.player().player;
+  let room = party.create(host);
+  for (const p of [b, c]) party.join(room.code, p);
+  party.subscribe(room.code, host, () => {});
+  party.subscribe(room.code, b, () => {});
+  const leave = party.subscribe(room.code, c, () => {});
+  const act = (p, name) =>
+    (room = party.mutate(room.code, p, name, { roundId: room.roundId }));
+  act(host, "ready");
+  leave();
+  act(b, "ready");
+  f.advance(19_999);
+  f.service.sweep();
+  assert.equal(party.get(room.code, host).status, "lobby");
+  f.advance(1);
+  f.service.sweep();
+  const started = party.get(room.code, host);
+  assert.equal(started.status, "ready");
+  // Nobody ready means nobody is waiting: sweeping must not run the party.
+  act(host, "start");
+  act(host, "reveal");
+  f.advance(25_000);
+  f.service.sweep();
+  assert.equal(party.get(room.code, host).status, "revealed");
 });

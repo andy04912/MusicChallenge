@@ -968,7 +968,7 @@ export function createGameplayHandler({
       }
       if (path.startsWith("/api/parties/")) {
         const match = path.match(
-          /^\/api\/parties\/(P[A-Za-z0-9_-]{15})(?:\/(join|events|start|guess|giveup|reveal|next|finish))?$/,
+          /^\/api\/parties\/(P[A-Za-z0-9_-]{15})(?:\/(join|events|ready|force|start|guess|giveup|reveal|finish))?$/,
         );
         if (!match) throw fail(404, "找不到派對功能。");
         const [, code, action] = match;
