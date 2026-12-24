@@ -1,0 +1,27 @@
+.rotate-notice {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+  background: var(--paper);
+  color: var(--ink);
+}
+.rotate-notice svg {
+  width: 56px;
+  height: 56px;
+  color: var(--pink);
+}
+.rotate-notice strong {
+  font-size: 22px;
+}
+.rotate-notice p {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
